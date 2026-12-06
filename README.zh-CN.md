@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="src/app/icon.svg" width="96" height="96" alt="CarpeShot 标志">
+</p>
+
 # CarpeShot
 
 [**English**](README.md) | **简体中文**
