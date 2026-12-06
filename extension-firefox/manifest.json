@@ -1,0 +1,20 @@
+{
+  "manifest_version": 3,
+  "name": "CarpeShot Capture",
+  "version": "1.0.0",
+  "description": "Capture the visible tab and hand it to the CarpeShot editor.",
+  "permissions": ["activeTab", "scripting", "tabs"],
+  "host_permissions": ["http://localhost:3000/*", "https://carpeshot.app/*"],
+  "background": {
+    "scripts": ["background.js"]
+  },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "carpeshot@carpeshot.app",
+      "strict_min_version": "115.0"
+    }
+  },
+  "action": {
+    "default_title": "Capture with CarpeShot"
+  }
+}

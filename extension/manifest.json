@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "CarpeShot Capture",
+  "version": "1.0.0",
+  "description": "Capture the visible tab and hand it to the CarpeShot editor.",
+  "permissions": ["activeTab", "scripting", "tabs"],
+  "host_permissions": ["http://localhost:3000/*", "https://carpeshot.app/*"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Capture with CarpeShot"
+  }
+}

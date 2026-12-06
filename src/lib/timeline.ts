@@ -1,0 +1,536 @@
+import type {
+  AnimSnapshot,
+  Annotation,
+  AnnotationAnimValues,
+  BackdropAnimValues,
+  EasingId,
+  KeyframeEasing,
+  Scene,
+  SceneTimeline,
+  Shot,
+  ShotAnimValues,
+  TimelineKeyframe,
+} from "./scene/types";
+import { DEFAULT_BACKDROP } from "./scene/defaults";
+
+export const EASING_OPTIONS: Array<{ id: EasingId; label: string }> = [
+  { id: "linear", label: "Linear" },
+  { id: "easeIn", label: "In" },
+  { id: "easeOut", label: "Out" },
+  { id: "smooth", label: "Smooth" },
+  { id: "back", label: "Back" },
+];
+
+export function easeValue(easing: EasingId | undefined, u: number): number {
+  const t = Math.min(1, Math.max(0, u));
+  switch (easing) {
+    case "linear":
+      return t;
+    case "easeIn":
+      return t * t * t;
+    case "easeOut":
+      return 1 - Math.pow(1 - t, 3);
+    case "back": {
+      const c = 1.4;
+      const c3 = c + 1;
+      return 1 + c3 * Math.pow(t - 1, 3) + c * Math.pow(t - 1, 2);
+    }
+    case "smooth":
+    default:
+      return t * t * (3 - 2 * t);
+  }
+}
+
+export function captureShotValues(shot: Shot): ShotAnimValues {
+  return {
+    x: shot.x,
+    y: shot.y,
+    zoom: shot.zoom ?? 1,
+    rotation: shot.rotation ?? 0,
+    radius: shot.radius,
+    tiltX: shot.tilt?.rx ?? 0,
+    tiltY: shot.tilt?.ry ?? 0,
+    shadowBlur: shot.shadow.blur,
+    shadowOffsetX: shot.shadow.offsetX ?? 0,
+    shadowOffsetY: shot.shadow.offsetY,
+    shadowOpacity: shot.shadow.opacity,
+    opacity: shot.opacity ?? 1,
+  };
+}
+
+export function captureAnnotationValues(annotation: Annotation): AnnotationAnimValues {
+  const values: AnnotationAnimValues = {
+    x: annotation.x,
+    y: annotation.y,
+    rotation: annotation.rotation ?? 0,
+    tiltX: annotation.tilt?.rx ?? 0,
+    tiltY: annotation.tilt?.ry ?? 0,
+    opacity: annotation.opacity ?? 1,
+  };
+  if ("width" in annotation) values.width = annotation.width;
+  if ("height" in annotation) values.height = annotation.height;
+  if ("fontSize" in annotation) values.fontSize = annotation.fontSize;
+  if ("strokeWidth" in annotation) values.strokeWidth = annotation.strokeWidth;
+  if (annotation.type === "redaction") values.strength = annotation.strength;
+  return values;
+}
+
+export function captureBackdropValues(scene: Scene): BackdropAnimValues {
+  const backdrop = { ...DEFAULT_BACKDROP, ...(scene.backdrop ?? {}) };
+  return {
+    vignette: backdrop.vignette,
+    blur: backdrop.blur,
+    saturation: backdrop.saturation,
+    opacity: backdrop.opacity,
+    patternOpacity: backdrop.patternOpacity,
+    patternScale: backdrop.patternScale,
+    overlayOpacity: backdrop.overlayOpacity,
+    noise: scene.artboard.noise,
+    artboardRadius: scene.artboard.radius,
+  };
+}
+
+export function snapshotScene(scene: Scene): AnimSnapshot {
+  const shots: Record<string, ShotAnimValues> = {};
+  for (const shot of scene.shots) shots[shot.id] = captureShotValues(shot);
+  const annotations: Record<string, AnnotationAnimValues> = {};
+  for (const annotation of scene.annotations) {
+    annotations[annotation.id] = captureAnnotationValues(annotation);
+  }
+  return { shots, annotations, backdrop: captureBackdropValues(scene) };
+}
+
+export type ChannelKind = "shot" | "annotation" | "backdrop";
+
+/** `kind:id:prop` for objects, `kind:prop` for the backdrop. */
+export function channelKey(kind: ChannelKind, id: string | null, prop: string): string {
+  return id === null ? `${kind}:${prop}` : `${kind}:${id}:${prop}`;
+}
+
+export function channelEasing(
+  out: KeyframeEasing | undefined,
+  channel: string,
+  fallback: EasingId | undefined,
+): EasingId | undefined {
+  return out?.channels?.[channel] ?? out?.easing ?? fallback;
+}
+
+/** Raw segment progress -> eased progress for one channel. */
+function makeResolve(
+  out: KeyframeEasing | undefined,
+  fallback: EasingId | undefined,
+  prefix: string,
+  raw: number,
+): (prop: string) => number {
+  return (prop) => easeValue(channelEasing(out, `${prefix}${prop}`, fallback), raw);
+}
+
+function lerpValues(
+  a: ShotAnimValues,
+  b: ShotAnimValues,
+  resolve: (prop: string) => number,
+): ShotAnimValues {
+  const mix = (prop: keyof ShotAnimValues) => {
+    const u = resolve(prop);
+    // Keyframes saved before opacity was animatable had no value; they were fully opaque.
+    const from = a[prop] ?? (prop === "opacity" ? 1 : 0);
+    const to = b[prop] ?? (prop === "opacity" ? 1 : 0);
+    return from + (to - from) * u;
+  };
+  return {
+    x: mix("x"),
+    y: mix("y"),
+    zoom: mix("zoom"),
+    rotation: mix("rotation"),
+    radius: mix("radius"),
+    tiltX: mix("tiltX"),
+    tiltY: mix("tiltY"),
+    shadowBlur: mix("shadowBlur"),
+    shadowOffsetX: mix("shadowOffsetX"),
+    shadowOffsetY: mix("shadowOffsetY"),
+    shadowOpacity: mix("shadowOpacity"),
+    opacity: mix("opacity"),
+  };
+}
+
+function mergeNumericRecords<T extends object>(
+  a: T,
+  b: T,
+  resolve: (prop: string) => number,
+): T {
+  const output = { ...a } as Record<string, unknown>;
+  for (const key of Object.keys(b)) {
+    const av = (a as Record<string, unknown>)[key];
+    const bv = (b as Record<string, unknown>)[key];
+    if (typeof av === "number" && typeof bv === "number") {
+      output[key] = av + (bv - av) * resolve(key);
+    } else if (key === "opacity") {
+      // Keyframes saved before opacity was animatable had no value; they were fully opaque.
+      const from = typeof av === "number" ? av : 1;
+      const to = typeof bv === "number" ? bv : 1;
+      output[key] = from + (to - from) * resolve(key);
+    } else if (typeof bv === "number" && typeof av !== "number") {
+      output[key] = bv;
+    }
+  }
+  return output as T;
+}
+
+function sampleNumericRecords<T extends object>(
+  samples: Array<{ t: number; value: T; out?: KeyframeEasing }>,
+  time: number,
+  easing: EasingId | undefined,
+  fallback: T,
+  channelPrefix: string,
+): T {
+  if (!samples.length) return fallback;
+  if (time <= samples[0].t) return samples[0].value;
+  const last = samples[samples.length - 1];
+  if (time >= last.t) return last.value;
+  for (let i = 0; i < samples.length - 1; i += 1) {
+    const a = samples[i];
+    const b = samples[i + 1];
+    if (time >= a.t && time <= b.t) {
+      const span = b.t - a.t || 1;
+      const raw = (time - a.t) / span;
+      return mergeNumericRecords(
+        a.value,
+        b.value,
+        makeResolve(a.out, easing, channelPrefix, raw),
+      );
+    }
+  }
+  return last.value;
+}
+
+export function sampleTimelineSnapshot(
+  timeline: SceneTimeline | undefined,
+  progress: number,
+  base: AnimSnapshot,
+): AnimSnapshot {
+  const keyframes = [...(timeline?.keyframes ?? [])].sort((a, b) => a.t - b.t);
+  if (!keyframes.length) return base;
+  const duration = timeline?.duration ?? 5;
+  const time = Math.max(0, Math.min(1, progress)) * duration;
+  const easing = timeline?.easing;
+
+  const shotIds = new Set<string>([
+    ...Object.keys(base.shots),
+    ...keyframes.flatMap((keyframe) => Object.keys(keyframe.state.shots)),
+  ]);
+  const shots: Record<string, ShotAnimValues> = {};
+  for (const id of shotIds) {
+    const samples = keyframes
+      .filter((keyframe) => keyframe.state.shots[id])
+      .map((keyframe) => ({
+        t: keyframe.t,
+        value: keyframe.state.shots[id],
+        out: keyframe.out,
+      }));
+    if (!samples.length) {
+      if (base.shots[id]) shots[id] = base.shots[id];
+      continue;
+    }
+    if (time <= samples[0].t) {
+      shots[id] = samples[0].value;
+      continue;
+    }
+    const last = samples[samples.length - 1];
+    if (time >= last.t) {
+      shots[id] = last.value;
+      continue;
+    }
+    for (let i = 0; i < samples.length - 1; i += 1) {
+      const a = samples[i];
+      const b = samples[i + 1];
+      if (time >= a.t && time <= b.t) {
+        const span = b.t - a.t || 1;
+        const raw = (time - a.t) / span;
+        shots[id] = lerpValues(
+          a.value,
+          b.value,
+          makeResolve(a.out, easing, channelKey("shot", id, ""), raw),
+        );
+        break;
+      }
+    }
+  }
+
+  const baseAnnotations = base.annotations ?? {};
+  const annotationIds = new Set<string>([
+    ...Object.keys(baseAnnotations),
+    ...keyframes.flatMap((keyframe) => Object.keys(keyframe.state.annotations ?? {})),
+  ]);
+  const annotations: Record<string, AnnotationAnimValues> = {};
+  for (const id of annotationIds) {
+    const samples = keyframes
+      .filter((keyframe) => keyframe.state.annotations?.[id])
+      .map((keyframe) => ({
+        t: keyframe.t,
+        value: keyframe.state.annotations![id],
+        out: keyframe.out,
+      }));
+    const fallback = baseAnnotations[id];
+    if (!samples.length) {
+      if (fallback) annotations[id] = fallback;
+      continue;
+    }
+    annotations[id] = sampleNumericRecords(
+      samples,
+      time,
+      easing,
+      fallback ?? samples[0].value,
+      channelKey("annotation", id, ""),
+    );
+  }
+
+  const backdropBase: BackdropAnimValues =
+    base.backdrop ?? {
+      vignette: DEFAULT_BACKDROP.vignette,
+      blur: DEFAULT_BACKDROP.blur,
+      saturation: DEFAULT_BACKDROP.saturation,
+      opacity: DEFAULT_BACKDROP.opacity,
+      patternOpacity: DEFAULT_BACKDROP.patternOpacity,
+      patternScale: DEFAULT_BACKDROP.patternScale,
+      overlayOpacity: DEFAULT_BACKDROP.overlayOpacity,
+      noise: 0,
+      artboardRadius: 0,
+    };
+  const backdropSamples = keyframes
+    .filter((keyframe) => keyframe.state.backdrop)
+    .map((keyframe) => ({ t: keyframe.t, value: keyframe.state.backdrop!, out: keyframe.out }));
+  const backdrop = sampleNumericRecords(
+    backdropSamples,
+    time,
+    easing,
+    backdropBase,
+    channelKey("backdrop", null, ""),
+  );
+
+  return { shots, annotations, backdrop };
+}
+
+/** Applies an interpolated snapshot onto a cloned scene for rendering. */
+export function applySnapshotToScene(base: Scene, snapshot: AnimSnapshot): Scene {
+  const next = structuredClone(base);
+  for (const shot of next.shots) {
+    const values = snapshot.shots[shot.id];
+    if (!values) continue;
+    shot.x = values.x;
+    shot.y = values.y;
+    shot.zoom = values.zoom;
+    shot.rotation = values.rotation;
+    shot.radius = values.radius;
+    shot.tilt =
+      Math.abs(values.tiltX) > 0.01 || Math.abs(values.tiltY) > 0.01
+        ? { rx: values.tiltX, ry: values.tiltY }
+        : undefined;
+    shot.shadow = {
+      ...shot.shadow,
+      blur: values.shadowBlur,
+      offsetX: values.shadowOffsetX,
+      offsetY: values.shadowOffsetY,
+      opacity: values.shadowOpacity,
+    };
+    shot.opacity = values.opacity ?? 1;
+  }
+  for (const annotation of next.annotations) {
+    const values = snapshot.annotations?.[annotation.id];
+    if (!values) continue;
+    annotation.x = values.x;
+    annotation.y = values.y;
+    annotation.rotation = values.rotation;
+    if (values.tiltX !== undefined || values.tiltY !== undefined) {
+      const rx = values.tiltX ?? 0;
+      const ry = values.tiltY ?? 0;
+      annotation.tilt = Math.abs(rx) > 0.01 || Math.abs(ry) > 0.01 ? { rx, ry } : undefined;
+    }
+    if ("width" in annotation && values.width !== undefined) annotation.width = values.width;
+    if ("height" in annotation && values.height !== undefined) annotation.height = values.height;
+    if ("fontSize" in annotation && values.fontSize !== undefined) {
+      annotation.fontSize = values.fontSize;
+    }
+    if ("strokeWidth" in annotation && values.strokeWidth !== undefined) {
+      annotation.strokeWidth = values.strokeWidth;
+    }
+    if (annotation.type === "redaction" && values.strength !== undefined) {
+      annotation.strength = values.strength;
+    }
+    annotation.opacity = values.opacity ?? 1;
+  }
+  if (snapshot.backdrop) {
+    const { noise, artboardRadius, ...backdrop } = snapshot.backdrop;
+    next.backdrop = { ...DEFAULT_BACKDROP, ...(next.backdrop ?? {}), ...backdrop };
+    next.artboard = { ...next.artboard, noise, radius: artboardRadius };
+  }
+  return next;
+}
+
+export function upsertTimelineKeyframe(
+  keyframes: TimelineKeyframe[],
+  t: number,
+  state: AnimSnapshot,
+  out?: KeyframeEasing,
+): TimelineKeyframe[] {
+  const rounded = Math.round(t * 100) / 100;
+  const existing = keyframes.find((item) => Math.abs(item.t - rounded) <= 0.06);
+  const rest = keyframes.filter((item) => Math.abs(item.t - rounded) > 0.06);
+  const next: TimelineKeyframe = { t: rounded, state };
+  const keep = out ?? existing?.out;
+  if (keep) next.out = keep;
+  return [...rest, next].sort((a, b) => a.t - b.t);
+}
+
+export function removeTimelineKeyframeAt(
+  keyframes: TimelineKeyframe[],
+  t: number,
+): TimelineKeyframe[] {
+  return keyframes.filter((item) => Math.abs(item.t - t) > 0.12);
+}
+
+interface LegacyShotKeyframe {
+  t: number;
+  x: number;
+  y: number;
+  zoom: number;
+  rotation: number;
+  shadowBlur?: number;
+  shadowOffsetX?: number;
+  shadowOffsetY?: number;
+  shadowOpacity?: number;
+}
+
+interface LegacyTimeline {
+  duration: number;
+  loop: boolean;
+  easing?: EasingId;
+  keyframes: Array<Record<string, unknown>>;
+  tracks?: Array<{ shotId: string; keyframes: LegacyShotKeyframe[] }>;
+}
+
+function sampleLegacyTrack(
+  track: { keyframes: LegacyShotKeyframe[] } | undefined,
+  time: number,
+  base: ShotAnimValues,
+): ShotAnimValues {
+  if (!track || !track.keyframes.length) return base;
+  const frames = [...track.keyframes].sort((a, b) => a.t - b.t);
+  const resolve = (frame: LegacyShotKeyframe): ShotAnimValues => ({
+    x: frame.x,
+    y: frame.y,
+    zoom: frame.zoom,
+    rotation: frame.rotation,
+    radius: base.radius,
+    tiltX: base.tiltX,
+    tiltY: base.tiltY,
+    shadowBlur: frame.shadowBlur ?? base.shadowBlur,
+    shadowOffsetX: frame.shadowOffsetX ?? base.shadowOffsetX,
+    shadowOffsetY: frame.shadowOffsetY ?? base.shadowOffsetY,
+    shadowOpacity: frame.shadowOpacity ?? base.shadowOpacity,
+    opacity: base.opacity ?? 1,
+  });
+  if (time <= frames[0].t) return resolve(frames[0]);
+  const last = frames[frames.length - 1];
+  if (time >= last.t) return resolve(last);
+  for (let i = 0; i < frames.length - 1; i += 1) {
+    const a = frames[i];
+    const b = frames[i + 1];
+    if (time >= a.t && time <= b.t) {
+      const u = (time - a.t) / (b.t - a.t || 1);
+      return lerpValues(resolve(a), resolve(b), () => u);
+    }
+  }
+  return resolve(last);
+}
+
+export interface CameraValues {
+  zoom: number;
+  rotation: number;
+  x: number;
+  y: number;
+}
+
+interface Transformable {
+  offset: (point?: { x: number; y: number }) => unknown;
+  position: (point?: { x: number; y: number }) => unknown;
+  scale: (point?: { x: number; y: number }) => unknown;
+  rotation: (value?: number) => unknown;
+}
+
+export function applySceneTransform(
+  shots: Transformable | null,
+  backdrop: Transformable | null,
+  artboard: { width: number; height: number },
+  camera: CameraValues,
+  parallax: boolean,
+): void {
+  const cx = artboard.width / 2;
+  const cy = artboard.height / 2;
+  if (shots) {
+    shots.offset({ x: cx, y: cy });
+    shots.position({ x: cx + camera.x, y: cy + camera.y });
+    shots.scale({ x: camera.zoom, y: camera.zoom });
+    shots.rotation(camera.rotation);
+  }
+  if (backdrop) {
+    if (parallax) {
+      const zoom = 1 + (camera.zoom - 1) * 0.3;
+      backdrop.offset({ x: cx, y: cy });
+      backdrop.position({ x: cx - camera.x * 0.35, y: cy - camera.y * 0.35 });
+      backdrop.scale({ x: zoom, y: zoom });
+      backdrop.rotation(0);
+    } else {
+      backdrop.offset({ x: 0, y: 0 });
+      backdrop.position({ x: 0, y: 0 });
+      backdrop.scale({ x: 1, y: 1 });
+      backdrop.rotation(0);
+    }
+  }
+}
+
+export function resetSceneTransform(
+  shots: Transformable | null,
+  backdrop: Transformable | null,
+): void {
+  for (const node of [shots, backdrop]) {
+    if (!node) continue;
+    node.offset({ x: 0, y: 0 });
+    node.position({ x: 0, y: 0 });
+    node.scale({ x: 1, y: 1 });
+    node.rotation(0);
+  }
+}
+
+/** Upgrades the older composition/track timeline format into snapshot keyframes. */
+export function normalizeTimeline(scene: Scene): void {
+  const timeline = scene.timeline as unknown as LegacyTimeline | undefined;
+  if (!timeline) return;
+  const keyframes = timeline.keyframes ?? [];
+  const isSnapshotFormat =
+    keyframes.length > 0 && !("zoom" in keyframes[0]) && "state" in keyframes[0];
+  if (isSnapshotFormat) return;
+
+  const legacyFrames: Array<Record<string, unknown>> = keyframes;
+  const times = new Set<number>();
+  for (const frame of legacyFrames) times.add(Number(frame.t) || 0);
+  for (const track of timeline.tracks ?? []) {
+    for (const frame of track.keyframes) times.add(frame.t);
+  }
+  const sortedTimes = [...times].sort((a, b) => a - b);
+  const migrated: TimelineKeyframe[] = sortedTimes.map((t) => {
+    const shots: Record<string, ShotAnimValues> = {};
+    for (const shot of scene.shots) {
+      const base = captureShotValues(shot);
+      const track = timeline.tracks?.find((item) => item.shotId === shot.id);
+      shots[shot.id] = sampleLegacyTrack(track, t, base);
+    }
+    return { t, state: { shots } };
+  });
+  const next: SceneTimeline = {
+    duration: timeline.duration ?? 5,
+    loop: timeline.loop ?? true,
+    easing: timeline.easing ?? "smooth",
+    keyframes: migrated,
+  };
+  scene.timeline = next;
+}

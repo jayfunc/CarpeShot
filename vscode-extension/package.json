@@ -1,0 +1,31 @@
+{
+  "name": "carpeshot",
+  "displayName": "CarpeShot",
+  "description": "Open the current selection as a code card in CarpeShot.",
+  "version": "0.1.0",
+  "publisher": "carpeshot",
+  "license": "MIT",
+  "repository": { "type": "git", "url": "https://github.com/jayfunc/CarpeShot" },
+  "engines": { "vscode": "^1.85.0" },
+  "categories": ["Other"],
+  "activationEvents": [],
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "carpeshot.openSelection",
+        "title": "CarpeShot: Open selection as code card"
+      }
+    ],
+    "configuration": {
+      "title": "CarpeShot",
+      "properties": {
+        "carpeshot.editorUrl": {
+          "type": "string",
+          "default": "http://localhost:3000",
+          "description": "URL of your CarpeShot editor deployment."
+        }
+      }
+    }
+  }
+}

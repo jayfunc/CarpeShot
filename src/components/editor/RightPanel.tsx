@@ -1,0 +1,1774 @@
+"use client";
+
+import { useRef, useState } from "react";
+import { useI18n } from "@/lib/i18n";
+import type { MessageKey } from "@/lib/i18n";
+import type { PointerEvent as ReactPointerEvent } from "react";
+import {
+  ArrowUpRight,
+  Blend,
+  ChevronDown,
+  ChevronUp,
+  Circle,
+  Code2,
+  Eye,
+  EyeOff,
+  Grid3X3,
+  Image as ImageIcon,
+  Layers,
+  MessageSquare,
+  Pencil,
+  SlidersHorizontal,
+  Sparkles,
+  Square,
+  Trash2,
+  Type as TypeIcon,
+  Upload,
+} from "lucide-react";
+import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { useEditor } from "@/lib/store";
+import { Btn, IconBtn, PanelSection, Segmented, SliderRow } from "@/components/ui";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { ColorField } from "@/components/ui/color-picker";
+import {
+  ASPECT_PRESETS,
+  DEFAULT_BACKDROP,
+  GRADIENT_PRESETS,
+  SOLID_PRESETS,
+  backdropOf,
+} from "@/lib/scene/defaults";
+import { fitShots, reorderItem, resizeArtboard } from "@/lib/scene/ops";
+import type {
+  Annotation,
+  BackdropSettings,
+  Background,
+  FrameKind,
+  PatternId,
+  Shot,
+} from "@/lib/scene/types";
+import { applyDeviceShape, getDevice } from "@/lib/devices";
+import { CODE_THEME_OPTIONS, themeIdOf } from "@/lib/code";
+import { CODE_FONTS, TEXT_FONTS, fontIdOf, fontStack } from "@/lib/fonts";
+import { SHADOW_OVERLAYS, shadowOverlayDataUrl } from "@/lib/backdrop";
+import { MESH_PRESETS, meshCss } from "@/lib/mesh";
+import { paletteGradient, paletteRandomPair } from "@/lib/palette";
+import { DeviceDialog } from "./DeviceDialog";
+import { clamp, cn, fileToDataUrl, imageSize } from "@/lib/utils";
+
+function NumberField({
+  label,
+  value,
+  min = 64,
+  max = 8192,
+  onCommit,
+}: {
+  label: string;
+  value: number;
+  min?: number;
+  max?: number;
+  onCommit: (value: number) => void;
+}) {
+  return (
+    <label className="min-w-0 flex-1">
+      <span className="mb-1 block text-[11px] text-muted-foreground/70">{label}</span>
+      <Input
+        key={value}
+        defaultValue={String(value)}
+        inputMode="numeric"
+        onBlur={(event) => {
+          const parsed = Number(event.target.value);
+          if (Number.isFinite(parsed)) onCommit(clamp(Math.round(parsed), min, max));
+          else event.target.value = String(value);
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") (event.target as HTMLInputElement).blur();
+        }}
+      />
+    </label>
+  );
+}
+
+function Swatch({
+  background,
+  active,
+  onClick,
+}: {
+  background: string;
+  active: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={cn(
+        "h-8 w-full rounded-lg border transition-[border-color,box-shadow] duration-150 ease-out",
+        active
+          ? "border-primary ring-2 ring-primary/25"
+          : "border-border hover:border-foreground/20",
+      )}
+      style={{ background }}
+    />
+  );
+}
+
+function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (v: boolean) => void; label: string }) {
+  return (
+    <div className="flex items-center justify-between">
+      <span className="text-xs text-muted-foreground">{label}</span>
+      <Switch checked={checked} onCheckedChange={onChange} aria-label={label} />
+    </div>
+  );
+}
+
+function TiltPad({
+  rx,
+  ry,
+  onChange,
+  onReset,
+}: {
+  rx: number;
+  ry: number;
+  onChange: (rx: number, ry: number) => void;
+  onReset: () => void;
+}) {
+  const { t } = useI18n();
+  const drag = useRef<{ x: number; y: number; rx: number; ry: number } | null>(null);
+  const [active, setActive] = useState(false);
+
+  const start = (event: ReactPointerEvent<HTMLDivElement>) => {
+    drag.current = { x: event.clientX, y: event.clientY, rx, ry };
+    setActive(true);
+    event.currentTarget.setPointerCapture(event.pointerId);
+  };
+  const move = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const current = drag.current;
+    if (!current) return;
+    const nextRx = clamp(current.rx + (event.clientY - current.y) * 0.35, -45, 45);
+    const nextRy = clamp(current.ry - (event.clientX - current.x) * 0.35, -45, 45);
+    onChange(Math.round(nextRx * 10) / 10, Math.round(nextRy * 10) / 10);
+  };
+  const end = () => {
+    if (!drag.current) return;
+    drag.current = null;
+    setActive(false);
+  };
+
+  const knobX = 50 + (ry / 45) * 38;
+  const knobY = 50 + (rx / 45) * 38;
+
+  return (
+    <div className="flex items-center gap-3">
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <div
+            onPointerDown={start}
+            onPointerMove={move}
+            onPointerUp={end}
+            onPointerCancel={end}
+            onDoubleClick={onReset}
+            aria-label={t("shot.tiltPad")}
+            className="relative h-20 w-24 touch-none select-none rounded-lg border border-border bg-gradient-to-br from-white to-zinc-100"
+            style={{ cursor: active ? "grabbing" : "grab" }}
+          >
+        <div className="pointer-events-none absolute left-1/2 top-0 h-full w-px bg-zinc-200" />
+        <div className="pointer-events-none absolute left-0 top-1/2 h-px w-full bg-zinc-200" />
+        <div
+          className="pointer-events-none absolute h-5 w-5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-primary bg-primary/20 shadow-sm"
+          style={{ left: `${knobX}%`, top: `${knobY}%` }}
+        />
+          </div>
+        </TooltipTrigger>
+        <TooltipContent>{t("shot.tiltPad")}</TooltipContent>
+      </Tooltip>
+      <div className="text-[11px] leading-relaxed text-muted-foreground">
+        <div>
+          X <span className="tabular-nums">{rx.toFixed(0)}°</span>
+        </div>
+        <div>
+          Y <span className="tabular-nums">{ry.toFixed(0)}°</span>
+        </div>
+        <div className="text-muted-foreground/70">{t("shot.dragBall")}</div>
+      </div>
+    </div>
+  );
+}
+
+export function RightPanel() {
+  const { t } = useI18n();
+  const scene = useEditor((s) => s.scene);
+  const selectedId = useEditor((s) => s.selectedId);
+  const selectedKind = useEditor((s) => s.selectedKind);
+  const update = useEditor((s) => s.update);
+  const select = useEditor((s) => s.select);
+  const beginGesture = useEditor((s) => s.beginGesture);
+  const endGesture = useEditor((s) => s.endGesture);
+  const [tab, setTab] = useState<"design" | "layers">("design");
+  const [deviceOpen, setDeviceOpen] = useState(false);
+  const bgInputRef = useRef<HTMLInputElement>(null);
+  const replaceInputRef = useRef<HTMLInputElement>(null);
+
+  const artboard = scene.artboard;
+  const backdrop = backdropOf(scene);
+  const selectedShot =
+    selectedKind === "shot" ? scene.shots.find((shot) => shot.id === selectedId) : undefined;
+  const selectedDevice = selectedShot ? getDevice(selectedShot.device?.id) : undefined;
+  const palette = useEditor((s) => s.palette);
+  const shadowMode = !selectedShot?.shadow.enabled
+    ? "none"
+    : selectedShot.shadow.blur >= 45
+      ? "spread"
+      : "hug";
+  const shadowIntensity = !selectedShot
+    ? "medium"
+    : selectedShot.shadow.opacity >= 0.4
+      ? "high"
+      : selectedShot.shadow.opacity <= 0.2
+        ? "low"
+        : "medium";
+  const lightKey = selectedShot
+    ? `${Math.sign(selectedShot.shadow.offsetX ?? 0)},${Math.sign(selectedShot.shadow.offsetY)}`
+    : "";
+  const selectedAnnotation =
+    selectedKind === "annotation"
+      ? scene.annotations.find((node) => node.id === selectedId)
+      : undefined;
+
+  const setBackground = (background: Background, history = true) => {
+    update((s) => {
+      s.artboard.background = background;
+    }, { history });
+  };
+
+  const updateBackdrop = (patch: Partial<BackdropSettings>, history = true) => {
+    update(
+      (s) => {
+        s.backdrop = { ...DEFAULT_BACKDROP, ...(s.backdrop ?? {}), ...patch };
+      },
+      { history },
+    );
+  };
+
+  const applyAutoBackground = () => {
+    if (!palette.length) return;
+    const pair = paletteGradient(palette);
+    setBackground({ type: "gradient", from: pair.from, to: pair.to, angle: 135 });
+  };
+
+  const shuffleBackground = () => {
+    if (palette.length >= 2) {
+      const pair = paletteRandomPair(palette);
+      setBackground({
+        type: "gradient",
+        from: pair.from,
+        to: pair.to,
+        angle: Math.random() < 0.5 ? 135 : 165,
+      });
+      return;
+    }
+    if (Math.random() < 0.5) {
+      const preset = MESH_PRESETS[Math.floor(Math.random() * MESH_PRESETS.length)];
+      setBackground({ type: "mesh", preset: preset.id });
+    } else {
+      const preset = GRADIENT_PRESETS[Math.floor(Math.random() * GRADIENT_PRESETS.length)];
+      setBackground({
+        type: "gradient",
+        from: preset.from,
+        to: preset.to,
+        angle: preset.angle,
+      });
+    }
+  };
+
+  const removeSelected = () => {
+    if (!selectedId) return;
+    const id = selectedId;
+    update((s) => {
+      s.shots = s.shots.filter((shot) => shot.id !== id);
+      s.annotations = s.annotations.filter((node) => node.id !== id);
+    });
+    select(null);
+  };
+
+  const patchAnnotation = (id: string, patch: Partial<Annotation>, history = true) => {
+    update((s) => {
+      const node = s.annotations.find((item) => item.id === id);
+      if (node) Object.assign(node, patch);
+    }, { history });
+  };
+
+  const patchShot = (id: string, patch: Partial<Shot>, history = true) => {
+    update((s) => {
+      const shot = s.shots.find((item) => item.id === id);
+      if (shot) Object.assign(shot, patch);
+    }, { history });
+  };
+
+  return (
+    <aside className="flex h-full w-[320px] shrink-0 flex-col border-l border-border/70 bg-card">
+      <Tabs
+        value={tab}
+        onValueChange={(value) => setTab(value as "design" | "layers")}
+        className="flex h-full min-h-0 flex-col gap-0"
+      >
+        <div className="border-b border-border/60 p-2">
+          <TabsList className="grid w-full grid-cols-2">
+            <TabsTrigger value="design" className="gap-1.5 text-xs">
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              {t("tabs.design")}
+            </TabsTrigger>
+            <TabsTrigger value="layers" className="gap-1.5 text-xs">
+              <Layers className="h-3.5 w-3.5" />
+              {t("tabs.layers")}
+            </TabsTrigger>
+          </TabsList>
+        </div>
+
+        <TabsContent value="design" className="m-0 min-h-0 flex-1 overflow-y-auto">
+            <PanelSection title={t("panel.canvas")}>
+              <div className="grid grid-cols-3 gap-1.5">
+                {ASPECT_PRESETS.map((preset) => {
+                  const active =
+                    artboard.width === preset.width && artboard.height === preset.height;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() =>
+                        update((s) => resizeArtboard(s, preset.width, preset.height))
+                      }
+                      className={cn(
+                        "flex h-8 items-center justify-center rounded-lg border text-xs transition-colors duration-150 ease-out",
+                        active
+                          ? "border-primary bg-primary/10 font-medium text-primary"
+                          : "border-border text-muted-foreground hover:border-foreground/20 hover:bg-muted/60",
+                      )}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="mt-2.5 flex items-end gap-2">
+                <NumberField
+                  label={t("panel.width")}
+                  value={artboard.width}
+                  onCommit={(value) =>
+                    update((s) => resizeArtboard(s, value, s.artboard.height))
+                  }
+                />
+                <NumberField
+                  label={t("panel.height")}
+                  value={artboard.height}
+                  onCommit={(value) =>
+                    update((s) => resizeArtboard(s, s.artboard.width, value))
+                  }
+                />
+              </div>
+              <div className="mt-3 space-y-3">
+                <SliderRow
+                  label={t("panel.padding")}
+                  value={artboard.padding}
+                  min={0}
+                  max={35}
+                  suffix="%"
+                  onGestureStart={beginGesture}
+                  onGestureEnd={endGesture}
+                  onChange={(value) =>
+                    update(
+                      (s) => {
+                        s.artboard.padding = value;
+                        fitShots(s);
+                      },
+                      { history: false },
+                    )
+                  }
+                />
+                <SliderRow
+                  label={t("panel.cornerRadius")}
+                    animatable
+                  value={artboard.radius}
+                  min={0}
+                  max={80}
+                  onChange={(value) => update((s) => void (s.artboard.radius = value))}
+                />
+              </div>
+            </PanelSection>
+
+            <PanelSection
+              title={t("panel.background")}
+              action={
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    className="text-[11px] font-medium text-muted-foreground hover:text-foreground"
+                    onClick={shuffleBackground}
+                  >
+                    {t("panel.shuffle")}
+                  </button>
+                  <button
+                    type="button"
+                    className="text-[11px] font-medium text-primary hover:text-primary"
+                    onClick={() => bgInputRef.current?.click()}
+                  >
+                    {t("panel.upload")}
+                  </button>
+                </div>
+              }
+            >
+              {palette.length ? (
+                <div className="mb-3 space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/70">
+                      {t("panel.autoPalette")}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={applyAutoBackground}
+                      className="flex items-center gap-1 text-[11px] font-medium text-primary hover:text-primary"
+                    >
+                      <Sparkles className="h-3 w-3" />
+                      {t("panel.applyPalette")}
+                    </button>
+                  </div>
+                  <div className="flex gap-1.5">
+                    {palette.map((color) => (
+                      <Tooltip key={color}>
+                        <TooltipTrigger asChild>
+                          <button
+                            type="button"
+                            aria-label={t("panel.useColor", { color })}
+                            onClick={() => setBackground({ type: "solid", color })}
+                            className={cn(
+                              "h-8 flex-1 rounded-lg border transition-[border-color,box-shadow] duration-150",
+                              artboard.background.type === "solid" &&
+                                artboard.background.color === color
+                                ? "border-primary ring-2 ring-primary/25"
+                                : "border-border hover:border-foreground/20",
+                            )}
+                            style={{ backgroundColor: color }}
+                          />
+                        </TooltipTrigger>
+                        <TooltipContent>{t("panel.useColor", { color })}</TooltipContent>
+                      </Tooltip>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+              <Segmented
+                columns={3}
+                size="sm"
+                value={artboard.background.type}
+                options={[
+                  { value: "gradient", label: t("panel.gradient") },
+                  { value: "solid", label: t("panel.solid") },
+                  { value: "mesh", label: t("panel.mesh") },
+                  { value: "image", label: t("panel.image") },
+                  { value: "none", label: t("panel.transparent") },
+                ]}
+                onChange={(type) => {
+                  if (type === "gradient") {
+                    const preset = GRADIENT_PRESETS[0];
+                    setBackground({
+                      type: "gradient",
+                      from: preset.from,
+                      to: preset.to,
+                      angle: preset.angle,
+                    });
+                  } else if (type === "solid") {
+                    setBackground({ type: "solid", color: "#f4f4f5" });
+                  } else if (type === "mesh") {
+                    setBackground({ type: "mesh", preset: MESH_PRESETS[0].id });
+                  } else if (type === "none") {
+                    setBackground({ type: "none" });
+                  } else {
+                    bgInputRef.current?.click();
+                  }
+                }}
+              />
+
+              {artboard.background.type === "gradient" ? (
+                <>
+                  <div className="mt-3 grid grid-cols-4 gap-1.5">
+                    {GRADIENT_PRESETS.map((preset) => (
+                      <Swatch
+                        key={preset.id}
+                        background={`linear-gradient(${preset.angle}deg, ${preset.from}, ${preset.to})`}
+                        active={
+                          artboard.background.type === "gradient" &&
+                          artboard.background.from === preset.from &&
+                          artboard.background.to === preset.to
+                        }
+                        onClick={() =>
+                          setBackground({
+                            type: "gradient",
+                            from: preset.from,
+                            to: preset.to,
+                            angle: preset.angle,
+                          })
+                        }
+                      />
+                    ))}
+                  </div>
+                  <div className="mt-3 flex items-center gap-2">
+                    <label className="flex flex-1 items-center gap-1.5 text-[11px] text-muted-foreground/70">
+                      {t("panel.from")}
+                      <ColorField
+                        value={artboard.background.from}
+                        onChange={(color) =>
+                          setBackground({ ...artboard.background, from: color } as Background, false)
+                        }
+                        label={t("panel.from")}
+                        className="h-7 flex-1"
+                      />
+                    </label>
+                    <label className="flex flex-1 items-center gap-1.5 text-[11px] text-muted-foreground/70">
+                      {t("panel.to")}
+                      <ColorField
+                        value={artboard.background.to}
+                        onChange={(color) =>
+                          setBackground({ ...artboard.background, to: color } as Background, false)
+                        }
+                        label={t("panel.to")}
+                        className="h-7 flex-1"
+                      />
+                    </label>
+                  </div>
+                  <div className="mt-3">
+                    <SliderRow
+                      label={t("panel.angle")}
+                      value={artboard.background.angle}
+                      min={0}
+                      max={360}
+                      suffix="°"
+                      onChange={(value) =>
+                        setBackground(
+                          { ...artboard.background, angle: value } as Background,
+                          false,
+                        )
+                      }
+                    />
+                  </div>
+                </>
+              ) : null}
+
+              {artboard.background.type === "solid" ? (
+                <div className="mt-3 grid grid-cols-5 gap-1.5">
+                  {SOLID_PRESETS.map((color) => (
+                    <Swatch
+                      key={color}
+                      background={color}
+                      active={
+                        artboard.background.type === "solid" &&
+                        artboard.background.color === color
+                      }
+                      onClick={() => setBackground({ type: "solid", color })}
+                    />
+                  ))}
+                </div>
+              ) : null}
+
+              {artboard.background.type === "mesh" ? (
+                <div className="mt-3 grid grid-cols-4 gap-1.5">
+                  {MESH_PRESETS.map((preset) => (
+                    <Swatch
+                      key={preset.id}
+                      background={meshCss(preset.id)}
+                      active={
+                        artboard.background.type === "mesh" &&
+                        artboard.background.preset === preset.id
+                      }
+                      onClick={() => setBackground({ type: "mesh", preset: preset.id })}
+                    />
+                  ))}
+                </div>
+              ) : null}
+
+              {artboard.background.type === "image" ? (
+                <div className="mt-3 space-y-2">
+                  <div className="flex items-center gap-2">
+                    <div
+                      className="h-14 w-20 rounded-lg border border-border bg-muted/40 bg-cover bg-center"
+                      style={{ backgroundImage: `url(${artboard.background.src})` }}
+                    />
+                    <div className="flex flex-col gap-1.5">
+                      <Btn variant="outline" className="h-8" onClick={() => bgInputRef.current?.click()}>
+                        <Upload className="h-3.5 w-3.5" /> {t("common.replace")}
+                      </Btn>
+                      <Btn
+                        variant="ghost"
+                        className="h-8 text-xs"
+                        onClick={() =>
+                          setBackground({
+                            type: "gradient",
+                            from: GRADIENT_PRESETS[0].from,
+                            to: GRADIENT_PRESETS[0].to,
+                            angle: GRADIENT_PRESETS[0].angle,
+                          })
+                        }
+                      >
+                        {t("common.remove")}
+                      </Btn>
+                    </div>
+                  </div>
+                </div>
+              ) : null}
+
+              <input
+                ref={bgInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={async (event) => {
+                  const file = event.target.files?.[0];
+                  event.target.value = "";
+                  if (!file) return;
+                  const src = await fileToDataUrl(file);
+                  setBackground({ type: "image", src });
+                }}
+              />
+            </PanelSection>
+
+            <PanelSection title={t("panel.backdrop")}>
+              <div className="space-y-3">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/70">
+                  {t("panel.effects")}
+                </div>
+                <SliderRow
+                  label={t("panel.blur")}
+                    animatable
+                  value={backdrop.blur}
+                  min={0}
+                  max={20}
+                  onChange={(value) => updateBackdrop({ blur: value })}
+                />
+                <SliderRow
+                  label={t("panel.noise")}
+                    animatable
+                  value={Math.round(artboard.noise * 100)}
+                  min={0}
+                  max={60}
+                  suffix="%"
+                  onChange={(value) =>
+                    update((s) => void (s.artboard.noise = value / 100))
+                  }
+                />
+                <SliderRow
+                  label={t("panel.saturation")}
+                    animatable
+                  value={Math.round(backdrop.saturation * 100)}
+                  min={0}
+                  max={200}
+                  step={5}
+                  suffix="%"
+                  onChange={(value) => updateBackdrop({ saturation: value / 100 })}
+                />
+                <SliderRow
+                  label={t("panel.opacity")}
+                    animatable
+                  value={Math.round(backdrop.opacity * 100)}
+                  min={20}
+                  max={100}
+                  suffix="%"
+                  onChange={(value) => updateBackdrop({ opacity: value / 100 })}
+                />
+                <SliderRow
+                  label={t("panel.vignette")}
+                    animatable
+                  value={Math.round(backdrop.vignette * 100)}
+                  min={0}
+                  max={80}
+                  suffix="%"
+                  onChange={(value) => updateBackdrop({ vignette: value / 100 })}
+                />
+                <Segmented
+                  columns={3}
+                  size="sm"
+                  value={backdrop.pattern}
+                  options={[
+                    { value: "none", label: t("common.none") },
+                    { value: "dots", label: t("panel.dots") },
+                    { value: "grid", label: t("panel.grid") },
+                    { value: "lines", label: t("panel.lines") },
+                    { value: "cross", label: t("panel.cross") },
+                  ]}
+                  onChange={(pattern) => updateBackdrop({ pattern: pattern as PatternId })}
+                />
+                {backdrop.pattern !== "none" ? (
+                  <>
+                    <SliderRow
+                      label={t("panel.patternOpacity")}
+                    animatable
+                      value={Math.round(backdrop.patternOpacity * 100)}
+                      min={2}
+                      max={40}
+                      suffix="%"
+                      onChange={(value) => updateBackdrop({ patternOpacity: value / 100 })}
+                    />
+                    <SliderRow
+                      label={t("panel.patternScale")}
+                    animatable
+                      value={backdrop.patternScale}
+                      min={8}
+                      max={48}
+                      onChange={(value) => updateBackdrop({ patternScale: value })}
+                    />
+                    <label className="flex items-center justify-between text-xs text-muted-foreground">
+                      {t("panel.patternColor")}
+                      <ColorField
+                        value={backdrop.patternColor}
+                        onChange={(color) => updateBackdrop({ patternColor: color })}
+                        label={t("panel.patternColor")}
+                        className="h-7 w-16"
+                      />
+                    </label>
+                  </>
+                ) : null}
+                <Toggle
+                  label={t("panel.overlayTint")}
+                  checked={backdrop.overlayOpacity > 0}
+                  onChange={(enabled) =>
+                    updateBackdrop({ overlayOpacity: enabled ? 0.12 : 0 })
+                  }
+                />
+                {backdrop.overlayOpacity > 0 ? (
+                  <>
+                    <SliderRow
+                      label={t("panel.overlayOpacity")}
+                    animatable
+                      value={Math.round(backdrop.overlayOpacity * 100)}
+                      min={2}
+                      max={50}
+                      suffix="%"
+                      onChange={(value) => updateBackdrop({ overlayOpacity: value / 100 })}
+                    />
+                    <label className="flex items-center justify-between text-xs text-muted-foreground">
+                      {t("panel.overlayColor")}
+                      <ColorField
+                        value={backdrop.overlayColor}
+                        onChange={(color) => updateBackdrop({ overlayColor: color })}
+                        label={t("panel.overlayColor")}
+                        className="h-7 w-16"
+                      />
+                    </label>
+                  </>
+                ) : null}
+                <Toggle
+                  label={t("panel.parallax")}
+                  checked={backdrop.parallax}
+                  onChange={(parallax) => updateBackdrop({ parallax })}
+                />
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/70">
+                  {t("panel.shadowOverlay")}
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {SHADOW_OVERLAYS.filter((preset) => preset.id !== "none").map((preset) => {
+                    const active = backdrop.shadowOverlayId === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() =>
+                          updateBackdrop({
+                            shadowOverlayId: active ? "none" : preset.id,
+                          })
+                        }
+                        className={cn(
+                          "relative h-14 overflow-hidden rounded-lg border bg-muted transition-[border-color,box-shadow] duration-150",
+                          active
+                            ? "border-primary ring-2 ring-primary/25"
+                            : "border-border hover:border-foreground/20",
+                        )}
+                      >
+                        <span
+                          className="absolute inset-0"
+                          style={{
+                            backgroundImage: `url(${shadowOverlayDataUrl(preset.id)})`,
+                            backgroundSize: "cover",
+                          }}
+                        />
+                        <span className="absolute inset-x-0 bottom-0 bg-card/80 py-0.5 text-[9px] font-medium text-muted-foreground">
+                          {t(`overlay.${preset.id}` as MessageKey)}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+                {backdrop.shadowOverlayId !== "none" ? (
+                  <>
+                    <SliderRow
+                      label={t("panel.shadowOverlayOpacity")}
+                      value={Math.round(backdrop.shadowOverlayOpacity * 100)}
+                      min={5}
+                      max={80}
+                      suffix="%"
+                      onChange={(value) =>
+                        updateBackdrop({ shadowOverlayOpacity: value / 100 })
+                      }
+                    />
+                    <Segmented
+                      columns={2}
+                      size="sm"
+                      value={backdrop.shadowOverlayMode}
+                      options={[
+                        { value: "overlay", label: t("panel.overlay") },
+                        { value: "underlay", label: t("panel.underlay") },
+                      ]}
+                      onChange={(mode) =>
+                        updateBackdrop({
+                          shadowOverlayMode: mode as "overlay" | "underlay",
+                        })
+                      }
+                    />
+                  </>
+                ) : null}
+              </div>
+            </PanelSection>
+
+            {selectedShot ? (
+              <PanelSection
+                title={t("shot.title")}
+                action={
+                  <Btn variant="ghost" className="h-6 px-1.5 text-[11px]" onClick={removeSelected}>
+                    <Trash2 className="h-3 w-3" /> {t("common.remove")}
+                  </Btn>
+                }
+              >
+                <Segmented
+                  columns={4}
+                  size="sm"
+                  value={
+                    selectedShot.device
+                      ? "device"
+                      : selectedShot.frame === "browser-dark"
+                        ? "browser-dark"
+                        : selectedShot.frame === "browser"
+                          ? "browser"
+                          : "none"
+                  }
+                  options={[
+                    { value: "none", label: t("common.none") },
+                    { value: "browser", label: t("shot.browser") },
+                    { value: "browser-dark", label: t("shot.browserDark") },
+                    { value: "device", label: t("shot.device") },
+                  ]}
+                  onChange={(value) => {
+                    if (value === "device") {
+                      setDeviceOpen(true);
+                      return;
+                    }
+                    update((s) => {
+                      const shot = s.shots.find((item) => item.id === selectedShot.id);
+                      if (!shot) return;
+                      shot.device = undefined;
+                      shot.frame = value as FrameKind;
+                    });
+                  }}
+                />
+                {selectedDevice ? (
+                  <div className="mt-3 space-y-2.5 rounded-lg border border-border p-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-medium text-foreground/90">
+                        {selectedDevice.name}
+                      </span>
+                      <button
+                        type="button"
+                        className="text-[11px] font-medium text-primary hover:text-primary"
+                        onClick={() => setDeviceOpen(true)}
+                      >
+                        {t("shot.deviceChange")}
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {selectedDevice.colors.map((color) => (
+                        <Tooltip key={color.name}>
+                          <TooltipTrigger asChild>
+                            <button
+                              type="button"
+                              aria-label={color.name}
+                              onClick={() =>
+                                update((s) => {
+                                  const shot = s.shots.find((item) => item.id === selectedShot.id);
+                                  if (shot?.device) shot.device.color = color.value;
+                                })
+                              }
+                          className={cn(
+                            "h-6 w-6 rounded-full border transition-transform duration-150 ease-out hover:scale-110",
+                            selectedShot.device?.color === color.value
+                              ? "border-primary ring-2 ring-primary/25"
+                              : "border-foreground/20",
+                          )}
+                          style={{ backgroundColor: color.value }}
+                            />
+                          </TooltipTrigger>
+                          <TooltipContent>{color.name}</TooltipContent>
+                        </Tooltip>
+                      ))}
+                    </div>
+                    <Segmented
+                      columns={2}
+                      size="sm"
+                      value={selectedShot.device?.orientation ?? "portrait"}
+                      options={[
+                        { value: "portrait", label: t("shot.portrait") },
+                        { value: "landscape", label: t("shot.landscape") },
+                      ]}
+                      onChange={(orientation) =>
+                        update((s) => {
+                          const shot = s.shots.find((item) => item.id === selectedShot.id);
+                          if (!shot) return;
+                          applyDeviceShape(shot, selectedDevice, orientation);
+                          fitShots(s);
+                        })
+                      }
+                    />
+                  </div>
+                ) : null}
+                <DeviceDialog
+                  open={deviceOpen}
+                  onClose={() => setDeviceOpen(false)}
+                  shotId={selectedShot.id}
+                />
+                {selectedShot.video ? (
+                  <div className="mt-3 rounded-lg bg-muted/40 px-2.5 py-2 text-[11px] leading-relaxed text-muted-foreground">
+                    {t("shot.videoNote")}
+                  </div>
+                ) : null}
+                <div className="mt-3 space-y-2">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/70">
+                    {t("shot.border")}
+                  </div>
+                  <Segmented
+                    columns={3}
+                    size="sm"
+                    value={
+                      selectedShot.radius <= 0
+                        ? "sharp"
+                        : selectedShot.radius >= 40
+                          ? "round"
+                          : "smooth"
+                    }
+                    options={[
+                      { value: "sharp", label: t("shot.sharp") },
+                      { value: "smooth", label: t("shot.smooth") },
+                      { value: "round", label: t("shot.round") },
+                    ]}
+                    onChange={(mode) =>
+                      patchShot(selectedShot.id, {
+                        radius: mode === "sharp" ? 0 : mode === "smooth" ? 24 : 48,
+                      })
+                    }
+                  />
+                  <button
+                    type="button"
+                    className="text-[11px] font-medium text-muted-foreground hover:text-foreground"
+                    onClick={() => patchShot(selectedShot.id, { radius: 12 })}
+                  >
+                    {t("shot.resetBorder")}
+                  </button>
+                </div>
+                <div className="mt-3 space-y-3">
+                  <SliderRow
+                    label={t("panel.cornerRadius")}
+                    animatable
+                    value={selectedShot.radius}
+                    min={0}
+                    max={80}
+                    onChange={(value) => patchShot(selectedShot.id, { radius: value }, false)}
+                  />
+                  <SliderRow
+                    label={t("shot.rotation")}
+                    animatable
+                    value={selectedShot.rotation ?? 0}
+                    min={-45}
+                    max={45}
+                    suffix="°"
+                    onChange={(value) => patchShot(selectedShot.id, { rotation: value }, false)}
+                  />
+                  <SliderRow
+                    label={t("shot.zoom")}
+                    animatable
+                    value={Math.round((selectedShot.zoom ?? 1) * 100)}
+                    min={40}
+                    max={200}
+                    step={5}
+                    suffix="%"
+                    onChange={(value) => patchShot(selectedShot.id, { zoom: value / 100 }, false)}
+                  />
+                  <SliderRow
+                    label={t("panel.opacity")}
+                    animatable
+                    value={Math.round((selectedShot.opacity ?? 1) * 100)}
+                    min={0}
+                    max={100}
+                    suffix="%"
+                    onChange={(value) => patchShot(selectedShot.id, { opacity: value / 100 }, false)}
+                  />
+                  {!selectedShot.device && !selectedShot.video ? (
+                    <>
+                      <TiltPad
+                        rx={selectedShot.tilt?.rx ?? 0}
+                        ry={selectedShot.tilt?.ry ?? 0}
+                        onChange={(rx, ry) =>
+                          patchShot(
+                            selectedShot.id,
+                            {
+                              tilt:
+                                Math.abs(rx) < 0.01 && Math.abs(ry) < 0.01
+                                  ? undefined
+                                  : { rx, ry },
+                            },
+                            false,
+                          )
+                        }
+                        onReset={() => patchShot(selectedShot.id, { tilt: undefined })}
+                      />
+                      <SliderRow
+                        label={t("shot.tiltX")}
+                    animatable
+                        value={selectedShot.tilt?.rx ?? 0}
+                        min={-45}
+                        max={45}
+                        suffix="°"
+                        onChange={(value) =>
+                          patchShot(
+                            selectedShot.id,
+                            {
+                              tilt: {
+                                rx: value,
+                                ry: selectedShot.tilt?.ry ?? 0,
+                              },
+                            },
+                            false,
+                          )
+                        }
+                      />
+                      <SliderRow
+                        label={t("shot.tiltY")}
+                    animatable
+                        value={selectedShot.tilt?.ry ?? 0}
+                        min={-45}
+                        max={45}
+                        suffix="°"
+                        onChange={(value) =>
+                          patchShot(
+                            selectedShot.id,
+                            {
+                              tilt: {
+                                rx: selectedShot.tilt?.rx ?? 0,
+                                ry: value,
+                              },
+                            },
+                            false,
+                          )
+                        }
+                      />
+                      {selectedShot.tilt ? (
+                        <button
+                          type="button"
+                          className="text-[11px] font-medium text-primary hover:text-primary"
+                          onClick={() => patchShot(selectedShot.id, { tilt: undefined })}
+                        >
+                          {t("shot.resetTilt")}
+                        </button>
+                      ) : null}
+                    </>
+                  ) : (
+                    <p className="text-[11px] leading-relaxed text-muted-foreground/70">
+                      {t("shot.tiltNote")}
+                    </p>
+                  )}
+                  <Segmented
+                    columns={3}
+                    size="sm"
+                    value={shadowMode}
+                    options={[
+                      { value: "none", label: t("common.none") },
+                      { value: "spread", label: t("shot.spread") },
+                      { value: "hug", label: t("shot.hug") },
+                    ]}
+                    onChange={(mode) => {
+                      if (mode === "none") {
+                        patchShot(selectedShot.id, {
+                          shadow: { ...selectedShot.shadow, enabled: false },
+                        });
+                        return;
+                      }
+                      const preset =
+                        mode === "spread"
+                          ? { enabled: true, blur: 60, opacity: 0.28, offsetX: 0, offsetY: 22 }
+                          : { enabled: true, blur: 20, opacity: 0.5, offsetX: 0, offsetY: 6 };
+                      patchShot(selectedShot.id, {
+                        shadow: { ...selectedShot.shadow, ...preset },
+                      });
+                    }}
+                  />
+                  {selectedShot.shadow.enabled ? (
+                    <>
+                      <SliderRow
+                        label={t("panel.blur")}
+                    animatable
+                        value={selectedShot.shadow.blur}
+                        min={0}
+                        max={120}
+                        onChange={(value) =>
+                          patchShot(
+                            selectedShot.id,
+                            { shadow: { ...selectedShot.shadow, blur: value } },
+                            false,
+                          )
+                        }
+                      />
+                      <SliderRow
+                        label={t("panel.opacity")}
+                    animatable
+                        value={Math.round(selectedShot.shadow.opacity * 100)}
+                        min={0}
+                        max={80}
+                        suffix="%"
+                        onChange={(value) =>
+                          patchShot(
+                            selectedShot.id,
+                            { shadow: { ...selectedShot.shadow, opacity: value / 100 } },
+                            false,
+                          )
+                        }
+                      />
+                      <SliderRow
+                        label={t("shot.distance")}
+                    animatable
+                        value={selectedShot.shadow.offsetY}
+                        min={-40}
+                        max={80}
+                        onChange={(value) =>
+                          patchShot(
+                            selectedShot.id,
+                            { shadow: { ...selectedShot.shadow, offsetY: value } },
+                            false,
+                          )
+                        }
+                      />
+                      <Segmented
+                        columns={3}
+                        size="sm"
+                        value={shadowIntensity}
+                        options={[
+                          { value: "low", label: t("shot.intensityLow") },
+                          { value: "medium", label: t("shot.intensityMedium") },
+                          { value: "high", label: t("shot.intensityHigh") },
+                        ]}
+                        onChange={(level) => {
+                          const preset =
+                            level === "low"
+                              ? { blur: 28, opacity: 0.18 }
+                              : level === "high"
+                                ? { blur: 64, opacity: 0.45 }
+                                : { blur: 42, opacity: 0.3 };
+                          patchShot(selectedShot.id, {
+                            shadow: { ...selectedShot.shadow, enabled: true, ...preset },
+                          });
+                        }}
+                      />
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs text-muted-foreground">{t("shot.light")}</span>
+                        <ToggleGroup
+                          type="single"
+                          value={lightKey}
+                          onValueChange={(value) => {
+                            if (!value) return;
+                            const [dx, dy] = value.split(",").map(Number);
+                            const magnitude = Math.max(
+                              12,
+                              Math.abs(selectedShot.shadow.offsetY) || 22,
+                            );
+                            patchShot(selectedShot.id, {
+                              shadow: {
+                                ...selectedShot.shadow,
+                                enabled: true,
+                                offsetX: dx * magnitude,
+                                offsetY: dy * magnitude,
+                              },
+                            });
+                          }}
+                          className="grid grid-cols-3 gap-1"
+                        >
+                          {[
+                            { dx: -1, dy: -1, glyph: "↖", label: t("shot.dirTopLeft") },
+                            { dx: 0, dy: -1, glyph: "↑", label: t("shot.dirTop") },
+                            { dx: 1, dy: -1, glyph: "↗", label: t("shot.dirTopRight") },
+                            { dx: -1, dy: 0, glyph: "←", label: t("shot.dirLeft") },
+                            { dx: 0, dy: 0, glyph: "•", label: t("shot.dirAmbient") },
+                            { dx: 1, dy: 0, glyph: "→", label: t("shot.dirRight") },
+                            { dx: -1, dy: 1, glyph: "↙", label: t("shot.dirBottomLeft") },
+                            { dx: 0, dy: 1, glyph: "↓", label: t("shot.dirBottom") },
+                            { dx: 1, dy: 1, glyph: "↘", label: t("shot.dirBottomRight") },
+                          ].map((direction) => (
+                            <ToggleGroupItem
+                              key={direction.label}
+                              value={`${direction.dx},${direction.dy}`}
+                              aria-label={direction.label}
+                              className="h-7 w-7 rounded-md border border-border text-[11px] leading-none text-muted-foreground data-[state=on]:border-primary data-[state=on]:bg-primary/10 data-[state=on]:text-primary"
+                            >
+                              {direction.glyph}
+                            </ToggleGroupItem>
+                          ))}
+                        </ToggleGroup>
+                      </div>
+                    </>
+                  ) : null}
+                  <div className="flex gap-1.5">
+                    <Btn
+                      variant="outline"
+                      className="h-8 flex-1 text-xs"
+                      onClick={() => replaceInputRef.current?.click()}
+                    >
+                      {t("shot.replaceImage")}
+                    </Btn>
+                    <Btn
+                      variant="outline"
+                      className="h-8 flex-1 text-xs"
+                      onClick={() => patchShot(selectedShot.id, { visible: !selectedShot.visible })}
+                    >
+                      {selectedShot.visible ? t("common.hide") : t("common.show")}
+                    </Btn>
+                  </div>
+                </div>
+                <input
+                  ref={replaceInputRef}
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={async (event) => {
+                    const file = event.target.files?.[0];
+                    event.target.value = "";
+                    if (!file) return;
+                    const src = await fileToDataUrl(file);
+                    const natural = await imageSize(src);
+                    const height = Math.round(
+                      (selectedShot.width * natural.height) / Math.max(1, natural.width),
+                    );
+                    patchShot(selectedShot.id, { src, height, name: file.name });
+                  }}
+                />
+              </PanelSection>
+            ) : null}
+
+            {selectedAnnotation ? (
+              <PanelSection
+                title={selectedAnnotation.type === "code" ? t("annotation.codeBlock") : selectedAnnotation.type === "text" ? t("annotation.text") : selectedAnnotation.type === "social" ? t("annotation.postCard") : t("annotation.shape")}
+                action={
+                  <Btn variant="ghost" className="h-6 px-1.5 text-[11px]" onClick={removeSelected}>
+                    <Trash2 className="h-3 w-3" /> {t("common.remove")}
+                  </Btn>
+                }
+              >
+                <div className="mb-3 space-y-3">
+                  <SliderRow
+                    label={t("shot.rotation")}
+                    animatable
+                    value={selectedAnnotation.rotation ?? 0}
+                    min={-180}
+                    max={180}
+                    suffix="°"
+                    onChange={(value) =>
+                      patchAnnotation(selectedAnnotation.id, { rotation: value })
+                    }
+                  />
+                  <SliderRow
+                    label={t("panel.opacity")}
+                    animatable
+                    value={Math.round((selectedAnnotation.opacity ?? 1) * 100)}
+                    min={0}
+                    max={100}
+                    suffix="%"
+                    onChange={(value) =>
+                      patchAnnotation(selectedAnnotation.id, { opacity: value / 100 }, false)
+                    }
+                  />
+                </div>
+                {selectedAnnotation.type === "text" ? (
+                  <div className="space-y-3">
+                    <Segmented
+                      columns={4}
+                      size="sm"
+                      value={fontIdOf(TEXT_FONTS, selectedAnnotation.fontFamily, "inter")}
+                      options={TEXT_FONTS.map((font) => ({
+                        value: font.id,
+                        label: font.label,
+                      }))}
+                      onChange={(id) =>
+                        patchAnnotation(selectedAnnotation.id, {
+                          fontFamily: fontStack(TEXT_FONTS, id),
+                        })
+                      }
+                    />
+                    <SliderRow
+                      label={t("text.size")}
+                    animatable
+                      value={selectedAnnotation.fontSize}
+                      min={10}
+                      max={200}
+                      onChange={(value) =>
+                        patchAnnotation(selectedAnnotation.id, { fontSize: value })
+                      }
+                    />
+                    <Segmented
+                      columns={3}
+                      size="sm"
+                      value={
+                        selectedAnnotation.fontWeight >= 700
+                          ? "bold"
+                          : selectedAnnotation.fontWeight >= 500
+                            ? "medium"
+                            : "regular"
+                      }
+                      options={[
+                        { value: "regular", label: t("text.regular") },
+                        { value: "medium", label: t("shot.intensityMedium") },
+                        { value: "bold", label: t("text.bold") },
+                      ]}
+                      onChange={(value) =>
+                        patchAnnotation(selectedAnnotation.id, {
+                          fontWeight: value === "bold" ? 700 : value === "medium" ? 500 : 400,
+                        })
+                      }
+                    />
+                    <Segmented
+                      columns={3}
+                      size="sm"
+                      value={selectedAnnotation.align}
+                      options={[
+                        { value: "left", label: t("text.left") },
+                        { value: "center", label: t("text.center") },
+                        { value: "right", label: t("text.right") },
+                      ]}
+                      onChange={(value) =>
+                        patchAnnotation(selectedAnnotation.id, { align: value })
+                      }
+                    />
+                    <label className="flex items-center justify-between text-xs text-muted-foreground">
+                      {t("common.color")}
+                      <ColorField
+                        value={selectedAnnotation.color}
+                        onChange={(color) =>
+                          patchAnnotation(selectedAnnotation.id, { color })
+                        }
+                        label={t("common.color")}
+                        className="h-7 w-16"
+                      />
+                    </label>
+                    <div className="space-y-2">
+                      <TiltPad
+                        rx={selectedAnnotation.tilt?.rx ?? 0}
+                        ry={selectedAnnotation.tilt?.ry ?? 0}
+                        onChange={(rx, ry) =>
+                          patchAnnotation(
+                            selectedAnnotation.id,
+                            {
+                              tilt:
+                                Math.abs(rx) < 0.01 && Math.abs(ry) < 0.01
+                                  ? undefined
+                                  : { rx, ry },
+                            },
+                            false,
+                          )
+                        }
+                        onReset={() =>
+                          patchAnnotation(selectedAnnotation.id, { tilt: undefined }, false)
+                        }
+                      />
+                      <SliderRow
+                        label={t("shot.tiltX")}
+                        animatable
+                        value={selectedAnnotation.tilt?.rx ?? 0}
+                        min={-45}
+                        max={45}
+                        suffix="°"
+                        onChange={(value) =>
+                          patchAnnotation(
+                            selectedAnnotation.id,
+                            { tilt: { rx: value, ry: selectedAnnotation.tilt?.ry ?? 0 } },
+                            false,
+                          )
+                        }
+                      />
+                      <SliderRow
+                        label={t("shot.tiltY")}
+                        animatable
+                        value={selectedAnnotation.tilt?.ry ?? 0}
+                        min={-45}
+                        max={45}
+                        suffix="°"
+                        onChange={(value) =>
+                          patchAnnotation(
+                            selectedAnnotation.id,
+                            { tilt: { rx: selectedAnnotation.tilt?.rx ?? 0, ry: value } },
+                            false,
+                          )
+                        }
+                      />
+                    </div>
+                  </div>
+                ) : null}
+
+                {selectedAnnotation.type === "code" ? (
+                  <div className="space-y-3">
+                    <Segmented
+                      columns={2}
+                      size="sm"
+                      value={fontIdOf(CODE_FONTS, selectedAnnotation.fontFamily, "jetbrains")}
+                      options={CODE_FONTS.map((font) => ({
+                        value: font.id,
+                        label: font.label,
+                      }))}
+                      onChange={(id) =>
+                        patchAnnotation(selectedAnnotation.id, {
+                          fontFamily: fontStack(CODE_FONTS, id),
+                        })
+                      }
+                    />
+                    <SliderRow
+                      label={t("code.fontSize")}
+                    animatable
+                      value={selectedAnnotation.fontSize}
+                      min={10}
+                      max={40}
+                      onChange={(value) =>
+                        patchAnnotation(selectedAnnotation.id, { fontSize: value })
+                      }
+                    />
+                    <Segmented
+                      columns={2}
+                      size="sm"
+                      value={themeIdOf(selectedAnnotation.theme)}
+                      options={CODE_THEME_OPTIONS.map((option) => ({
+                        value: option.id,
+                        label: option.label,
+                      }))}
+                      onChange={(value) =>
+                        patchAnnotation(selectedAnnotation.id, { theme: value })
+                      }
+                    />
+                    <Toggle
+                      label={t("code.lineNumbers")}
+                      checked={Boolean(selectedAnnotation.showLineNumbers)}
+                      onChange={(showLineNumbers) =>
+                        patchAnnotation(selectedAnnotation.id, { showLineNumbers })
+                      }
+                    />
+                    <Toggle
+                      label={t("code.diff")}
+                      checked={Boolean(selectedAnnotation.diff)}
+                      onChange={(diff) => patchAnnotation(selectedAnnotation.id, { diff })}
+                    />
+                    <label className="block">
+                      <span className="mb-1 block text-[11px] text-muted-foreground/70">{t("code.language")}</span>
+                      <Input
+                        value={selectedAnnotation.language}
+                        onChange={(event) =>
+                          patchAnnotation(selectedAnnotation.id, {
+                            language: event.target.value,
+                          })
+                        }
+                      />
+                    </label>
+                    <p className="text-[11px] leading-relaxed text-muted-foreground/70">
+                      {t("code.editHint")}
+                    </p>
+                  </div>
+                ) : null}
+
+                {selectedAnnotation.type === "rect" || selectedAnnotation.type === "ellipse" ? (
+                  <div className="space-y-3">
+                    <label className="flex items-center justify-between text-xs text-muted-foreground">
+                      {t("common.color")}
+                      <ColorField
+                        value={selectedAnnotation.color}
+                        onChange={(color) =>
+                          patchAnnotation(selectedAnnotation.id, { color })
+                        }
+                        label={t("common.color")}
+                        className="h-7 w-16"
+                      />
+                    </label>
+                    <SliderRow
+                      label={t("shape.strokeWidth")}
+                    animatable
+                      value={selectedAnnotation.strokeWidth}
+                      min={1}
+                      max={24}
+                      onChange={(value) =>
+                        patchAnnotation(selectedAnnotation.id, { strokeWidth: value })
+                      }
+                    />
+                    <Toggle
+                      label={t("shape.filled")}
+                      checked={selectedAnnotation.filled}
+                      onChange={(filled) =>
+                        patchAnnotation(selectedAnnotation.id, { filled })
+                      }
+                    />
+                  </div>
+                ) : null}
+
+                {selectedAnnotation.type === "arrow" || selectedAnnotation.type === "draw" ? (
+                  <div className="space-y-3">
+                    <label className="flex items-center justify-between text-xs text-muted-foreground">
+                      {t("common.color")}
+                      <ColorField
+                        value={selectedAnnotation.color}
+                        onChange={(color) =>
+                          patchAnnotation(selectedAnnotation.id, { color })
+                        }
+                        label={t("common.color")}
+                        className="h-7 w-16"
+                      />
+                    </label>
+                    <SliderRow
+                      label={t("shape.strokeWidth")}
+                    animatable
+                      value={selectedAnnotation.strokeWidth}
+                      min={1}
+                      max={30}
+                      onChange={(value) =>
+                        patchAnnotation(selectedAnnotation.id, { strokeWidth: value })
+                      }
+                    />
+                  </div>
+                ) : null}
+
+                {selectedAnnotation.type === "social" ? (
+                  <div className="space-y-3">
+                    <Segmented
+                      columns={2}
+                      size="sm"
+                      value={selectedAnnotation.theme}
+                      options={[
+                        { value: "light", label: t("social.light") },
+                        { value: "dark", label: t("social.dark") },
+                      ]}
+                      onChange={(theme) =>
+                        patchAnnotation(selectedAnnotation.id, { theme })
+                      }
+                    />
+                    <SliderRow
+                      label={t("social.width")}
+                    animatable
+                      value={selectedAnnotation.width}
+                      min={280}
+                      max={Math.max(560, Math.round(scene.artboard.width * 0.9))}
+                      step={10}
+                      onChange={(width) =>
+                        patchAnnotation(selectedAnnotation.id, { width })
+                      }
+                    />
+                    <p className="text-[11px] leading-relaxed text-muted-foreground/70">
+                      {t("social.hint", { platform: selectedAnnotation.platform === "x" ? "X" : "Bluesky" })}
+                    </p>
+                  </div>
+                ) : null}
+
+                {selectedAnnotation.type === "redaction" ? (
+                  <div className="space-y-3">
+                    <Segmented
+                      columns={2}
+                      size="sm"
+                      value={selectedAnnotation.mode}
+                      options={[
+                        { value: "blur", label: t("redaction.blur") },
+                        { value: "pixelate", label: t("redaction.pixelate") },
+                      ]}
+                      onChange={(value) =>
+                        patchAnnotation(selectedAnnotation.id, { mode: value })
+                      }
+                    />
+                    <SliderRow
+                      label={t("redaction.strength")}
+                    animatable
+                      value={selectedAnnotation.strength}
+                      min={2}
+                      max={48}
+                      onChange={(value) =>
+                        patchAnnotation(selectedAnnotation.id, { strength: value })
+                      }
+                    />
+                    <p className="text-[11px] leading-relaxed text-muted-foreground/70">
+                      Redaction samples the screenshot underneath — ideal for hiding emails,
+                      tokens, and IDs.
+                    </p>
+                  </div>
+                ) : null}
+              </PanelSection>
+            ) : null}
+        </TabsContent>
+
+        <TabsContent value="layers" className="m-0 min-h-0 flex-1 overflow-y-auto">
+          <div className="py-2">
+            <PanelSection title={t("layers.screenshots")}>
+              {scene.shots.length === 0 ? (
+                <p className="text-xs text-muted-foreground/70">{t("layers.noScreenshots")}</p>
+              ) : (
+                <ul className="space-y-1">
+                  {[...scene.shots].reverse().map((shot) => (
+                    <li
+                      key={shot.id}
+                      className={cn(
+                        "flex items-center gap-1.5 rounded-lg px-1.5 py-1.5",
+                        selectedId === shot.id ? "bg-primary/10" : "hover:bg-muted/60",
+                      )}
+                    >
+                      <button
+                        type="button"
+                        className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                        onClick={() => select(shot.id, "shot")}
+                      >
+                        <ImageIcon className="h-3.5 w-3.5 shrink-0 text-muted-foreground/70" />
+                        <span className="truncate text-xs text-foreground/90">{shot.name}</span>
+                      </button>
+                      <IconBtn
+                        label={shot.visible ? t("common.hide") : t("common.show")}
+                        className="h-6 w-6"
+                        onClick={() => patchShot(shot.id, { visible: !shot.visible })}
+                      >
+                        {shot.visible ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+                      </IconBtn>
+                      <IconBtn
+                        label={t("layers.bringForward")}
+                        className="h-6 w-6"
+                        onClick={() => update((s) => reorderItem(s.shots, shot.id, 1))}
+                      >
+                        <ChevronUp className="h-3.5 w-3.5" />
+                      </IconBtn>
+                      <IconBtn
+                        label={t("layers.sendBackward")}
+                        className="h-6 w-6"
+                        onClick={() => update((s) => reorderItem(s.shots, shot.id, -1))}
+                      >
+                        <ChevronDown className="h-3.5 w-3.5" />
+                      </IconBtn>
+                      <IconBtn
+                        label={t("common.delete")}
+                        className="h-6 w-6 hover:text-destructive"
+                        onClick={() => {
+                          update((s) => {
+                            s.shots = s.shots.filter((item) => item.id !== shot.id);
+                          });
+                          if (selectedId === shot.id) select(null);
+                        }}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </IconBtn>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </PanelSection>
+
+            <PanelSection title={t("layers.annotations")}>
+              {scene.annotations.length === 0 ? (
+                <p className="text-xs text-muted-foreground/70">{t("layers.noAnnotations")}</p>
+              ) : (
+                <ul className="space-y-1">
+                  {[...scene.annotations].reverse().map((node) => {
+                    const Icon =
+                      node.type === "text"
+                        ? TypeIcon
+                        : node.type === "code"
+                          ? Code2
+                          : node.type === "social"
+                            ? MessageSquare
+                            : node.type === "rect"
+                              ? Square
+                              : node.type === "ellipse"
+                                ? Circle
+                                : node.type === "arrow"
+                                  ? ArrowUpRight
+                                  : node.type === "draw"
+                                    ? Pencil
+                                    : node.mode === "blur"
+                                      ? Blend
+                                      : Grid3X3;
+                    const shapeLabels: Record<string, string> = {
+                      rect: t("layers.rect"),
+                      ellipse: t("layers.ellipse"),
+                      arrow: t("layers.arrow"),
+                      draw: t("layers.draw"),
+                    };
+                    const label =
+                      node.type === "text"
+                        ? node.text.slice(0, 24) || t("layers.renameText")
+                        : node.type === "code"
+                          ? t("layers.codeLabel", { language: node.language })
+                          : node.type === "social"
+                            ? t(node.platform === "x" ? "layers.postX" : "layers.postBluesky")
+                            : node.type === "redaction"
+                              ? t(node.mode === "blur" ? "layers.blurRegion" : "layers.pixelateRegion")
+                              : shapeLabels[node.type] ?? t("annotation.shape");
+                    return (
+                      <li
+                        key={node.id}
+                        className={cn(
+                          "flex items-center gap-1.5 rounded-lg px-1.5 py-1.5",
+                          selectedId === node.id ? "bg-primary/10" : "hover:bg-muted/60",
+                        )}
+                      >
+                        <button
+                          type="button"
+                          className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                          onClick={() => select(node.id, "annotation")}
+                        >
+                          <Icon className="h-3.5 w-3.5 shrink-0 text-muted-foreground/70" />
+                          <span className="truncate text-xs text-foreground/90">{label}</span>
+                        </button>
+                        <IconBtn
+                          label={node.visible === false ? t("common.show") : t("common.hide")}
+                          className="h-6 w-6"
+                          onClick={() => patchAnnotation(node.id, { visible: node.visible === false })}
+                        >
+                          {node.visible === false ? (
+                            <EyeOff className="h-3.5 w-3.5" />
+                          ) : (
+                            <Eye className="h-3.5 w-3.5" />
+                          )}
+                        </IconBtn>
+                        <IconBtn
+                          label={t("layers.bringForward")}
+                          className="h-6 w-6"
+                          onClick={() => update((s) => reorderItem(s.annotations, node.id, 1))}
+                        >
+                          <ChevronUp className="h-3.5 w-3.5" />
+                        </IconBtn>
+                        <IconBtn
+                          label={t("layers.sendBackward")}
+                          className="h-6 w-6"
+                          onClick={() => update((s) => reorderItem(s.annotations, node.id, -1))}
+                        >
+                          <ChevronDown className="h-3.5 w-3.5" />
+                        </IconBtn>
+                        <IconBtn
+                          label={t("common.delete")}
+                          className="h-6 w-6 hover:text-destructive"
+                          onClick={() => {
+                            update((s) => {
+                              s.annotations = s.annotations.filter((item) => item.id !== node.id);
+                            });
+                            if (selectedId === node.id) select(null);
+                          }}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </IconBtn>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </PanelSection>
+          </div>
+        </TabsContent>
+      </Tabs>
+    </aside>
+  );
+}

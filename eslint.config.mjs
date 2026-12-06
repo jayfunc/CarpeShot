@@ -12,6 +12,10 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Standalone extension bundles, not part of the Next.js app:
+    "extension/**",
+    "extension-firefox/**",
+    "vscode-extension/**",
   ]),
 ]);
 
