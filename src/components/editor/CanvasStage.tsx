@@ -33,6 +33,7 @@ import {
   snapshotScene,
 } from "@/lib/timeline";
 import { backdropOf } from "@/lib/scene/defaults";
+import { backdropParallaxOffset } from "@/lib/backdrop";
 import { applyElementTiming, hasElementTiming } from "@/lib/scene/timing";
 import { computeSnap } from "@/lib/scene/snap";
 import type { SnapGuide } from "@/lib/scene/snap";
@@ -109,6 +110,7 @@ export const CanvasStage = forwardRef<
       if (previewSnapshot && previewTime != null) applyElementTiming(next, previewTime);
       return next;
     }, [scene, previewSnapshot, previewTime]);
+    const backdropOffset = useMemo(() => backdropParallaxOffset(renderScene), [renderScene]);
     const accent = useEditor((s) => s.accent) || "#3f8477";
     const tool = useEditor((s) => s.tool);
     const selectedId = useEditor((s) => s.selectedId);
@@ -746,6 +748,10 @@ export const CanvasStage = forwardRef<
           const duration = timeline?.duration ?? 5;
           const animated =
             Boolean(timeline && timeline.keyframes.length) || hasElementTiming(sceneState);
+          const waitPaint = () =>
+            new Promise<void>((resolve) =>
+              requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+            );
 
           const saved = {
             width: stage.width(),
@@ -788,10 +794,6 @@ export const CanvasStage = forwardRef<
             await output.start();
 
             useEditor.getState().setPreviewSnapshot(null);
-            const waitPaint = () =>
-              new Promise<void>((resolve) =>
-                requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-              );
             const total = Math.max(1, Math.round(duration * opts.fps));
             for (let index = 0; index < total; index += 1) {
               const t = index / total;
@@ -820,7 +822,8 @@ export const CanvasStage = forwardRef<
             if (!target.buffer) throw new Error("Video encoding failed");
             return new Blob([target.buffer], { type: webm ? "video/webm" : "video/mp4" });
           } finally {
-            useEditor.getState().setPreviewSnapshot(null);
+            const latest = previewRef.current;
+            useEditor.getState().setPreviewSnapshot(latest.snapshot, latest.time);
             videoElements.forEach((element) => element.play().catch(() => {}));
             stage.size({ width: saved.width, height: saved.height });
             world.scale({ x: saved.scaleX, y: saved.scaleY });
@@ -829,6 +832,7 @@ export const CanvasStage = forwardRef<
             outlineRef.current?.visible(saved.outline);
             tiltOutlineRef.current?.visible(saved.tiltOutline);
             zoomOutlineRef.current?.visible(saved.zoomOutline);
+            await waitPaint();
             stage.draw();
             wrap.style.visibility = saved.visibility;
           }
@@ -1012,6 +1016,7 @@ export const CanvasStage = forwardRef<
                   <ArtboardBackground
                     artboard={renderScene.artboard}
                     backdrop={backdropOf(renderScene)}
+                    offset={backdropOffset}
                   />
                 </Group>
                 {layers.map((layer) =>
@@ -1032,6 +1037,7 @@ export const CanvasStage = forwardRef<
                 <BackdropTop
                   artboard={renderScene.artboard}
                   backdrop={backdropOf(renderScene)}
+                  offset={backdropOffset}
                 />
                 {snapGuides.map((guide) =>
                   guide.axis === "x" ? (

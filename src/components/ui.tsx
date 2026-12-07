@@ -93,21 +93,22 @@ export function PanelSection({
   );
 }
 
-export function KeyframeHint() {
+export function KeyframeHint({ discrete = false }: { discrete?: boolean }) {
   const { t } = useI18n();
+  const hint = t(discrete ? "shot.discreteKeyframeHint" : "shot.keyframeHint");
   return (
     <Tooltip>
       <TooltipTrigger asChild>
         <span
           tabIndex={0}
           role="img"
-          aria-label={t("shot.keyframeHint")}
+          aria-label={hint}
           className="inline-flex shrink-0"
         >
           <Diamond aria-hidden="true" className="h-2.5 w-2.5 text-primary" />
         </span>
       </TooltipTrigger>
-      <TooltipContent>{t("shot.keyframeHint")}</TooltipContent>
+      <TooltipContent>{hint}</TooltipContent>
     </Tooltip>
   );
 }

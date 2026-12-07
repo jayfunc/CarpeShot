@@ -6,11 +6,12 @@ import type { Artboard, BackdropSettings } from "@/lib/scene/types";
 import { useImage } from "@/lib/useImage";
 import { coverRect } from "@/lib/utils";
 import { meshDataUrl } from "@/lib/mesh";
-import { patternDataUrl } from "@/lib/patterns";
+import { patternCanvas } from "@/lib/patterns";
 import {
+  BACKDROP_PARALLAX_LIMIT,
   SHADOW_OVERLAY_TILE,
   filterBackdropImage,
-  shadowOverlayDataUrl,
+  shadowOverlayCanvas,
 } from "@/lib/backdrop";
 
 let noiseCache: string | null = null;
@@ -39,9 +40,11 @@ function noiseDataUrl(): string {
 export function ArtboardBackground({
   artboard,
   backdrop,
+  offset = { x: 0, y: 0 },
 }: {
   artboard: Artboard;
   backdrop?: BackdropSettings;
+  offset?: { x: number; y: number };
 }) {
   const background = artboard.background;
   const meshSrc = useMemo(
@@ -64,32 +67,26 @@ export function ArtboardBackground({
       backdrop?.saturation ?? 1,
     );
   }, [bgImage, backdropSrc, backdrop?.blur, backdrop?.saturation]);
-  const patternSrc = useMemo(
-    () =>
-      backdrop && backdrop.pattern !== "none"
-        ? patternDataUrl(backdrop.pattern, backdrop.patternColor)
-        : "",
-    [backdrop],
+  const patternId = backdrop?.pattern ?? "none";
+  const patternColor = backdrop?.patternColor ?? "#ffffff";
+  const patternImage = useMemo(
+    () => patternCanvas(patternId, patternColor),
+    [patternId, patternColor],
   );
-  const patternImage = useImage(patternSrc || undefined);
   const overlayId = backdrop?.shadowOverlayId ?? "none";
   const overlayMode = backdrop?.shadowOverlayMode ?? "overlay";
-  const shadowOverlaySrc = useMemo(
-    () =>
-      overlayId !== "none" && overlayMode === "underlay"
-        ? shadowOverlayDataUrl(overlayId)
-        : "",
+  const shadowOverlayImage = useMemo(
+    () => overlayMode === "underlay" ? shadowOverlayCanvas(overlayId) : undefined,
     [overlayId, overlayMode],
   );
-  const shadowOverlayImage = useImage(shadowOverlaySrc || undefined);
 
   let fillProps: Record<string, unknown> = { fill: "#f4f4f5" };
   if (background.type === "solid") {
     fillProps = { fill: background.color };
   } else if (background.type === "gradient") {
     const rad = ((background.angle - 90) * Math.PI) / 180;
-    const cx = artboard.width / 2;
-    const cy = artboard.height / 2;
+    const cx = artboard.width / 2 + offset.x;
+    const cy = artboard.height / 2 + offset.y;
     const dx = Math.cos(rad);
     const dy = Math.sin(rad);
     const half = (Math.abs(artboard.width * dx) + Math.abs(artboard.height * dy)) / 2;
@@ -104,9 +101,15 @@ export function ArtboardBackground({
     fillProps = { fill: undefined, listening: false };
   }
 
+  const overscan = backdrop?.parallax ? 1 + 2 * (BACKDROP_PARALLAX_LIMIT + 0.01) : 1;
   const cover =
     processed && (background.type === "image" || background.type === "mesh")
-      ? coverRect(processed.width, processed.height, artboard.width, artboard.height)
+      ? coverRect(
+          processed.width,
+          processed.height,
+          artboard.width * overscan,
+          artboard.height * overscan,
+        )
       : null;
 
   return (
@@ -123,8 +126,8 @@ export function ArtboardBackground({
       {cover && processed ? (
         <KImage
           image={processed}
-          x={cover.x}
-          y={cover.y}
+          x={cover.x - artboard.width * (overscan - 1) / 2 + offset.x}
+          y={cover.y - artboard.height * (overscan - 1) / 2 + offset.y}
           width={cover.width}
           height={cover.height}
           listening={false}
@@ -147,8 +150,10 @@ export function ArtboardBackground({
         <Rect
           width={artboard.width}
           height={artboard.height}
-          fillPatternImage={patternImage}
+          fillPatternImage={patternImage as unknown as HTMLImageElement}
           fillPatternRepeat="repeat"
+          fillPatternX={offset.x}
+          fillPatternY={offset.y}
           fillPatternScaleX={backdrop.patternScale / 32}
           fillPatternScaleY={backdrop.patternScale / 32}
           opacity={backdrop.patternOpacity}
@@ -169,8 +174,10 @@ export function ArtboardBackground({
         <Rect
           width={artboard.width}
           height={artboard.height}
-          fillPatternImage={shadowOverlayImage}
+          fillPatternImage={shadowOverlayImage as unknown as HTMLImageElement}
           fillPatternRepeat="repeat"
+          fillPatternX={offset.x * 0.5}
+          fillPatternY={offset.y * 0.5}
           fillPatternScaleX={artboard.width / SHADOW_OVERLAY_TILE}
           fillPatternScaleY={artboard.width / SHADOW_OVERLAY_TILE}
           opacity={backdrop.shadowOverlayOpacity}

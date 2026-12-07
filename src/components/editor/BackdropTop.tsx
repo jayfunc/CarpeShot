@@ -3,26 +3,23 @@
 import { useMemo } from "react";
 import { Rect } from "react-konva";
 import type { Artboard, BackdropSettings } from "@/lib/scene/types";
-import { useImage } from "@/lib/useImage";
-import { SHADOW_OVERLAY_TILE, shadowOverlayDataUrl } from "@/lib/backdrop";
+import { SHADOW_OVERLAY_TILE, shadowOverlayCanvas } from "@/lib/backdrop";
 
 export function BackdropTop({
   artboard,
   backdrop,
+  offset = { x: 0, y: 0 },
 }: {
   artboard: Artboard;
   backdrop?: BackdropSettings;
+  offset?: { x: number; y: number };
 }) {
   const overlayId = backdrop?.shadowOverlayId ?? "none";
   const overlayMode = backdrop?.shadowOverlayMode ?? "overlay";
-  const overlaySrc = useMemo(
-    () =>
-      overlayId !== "none" && overlayMode === "overlay"
-        ? shadowOverlayDataUrl(overlayId)
-        : "",
+  const overlayImage = useMemo(
+    () => overlayMode === "overlay" ? shadowOverlayCanvas(overlayId) : undefined,
     [overlayId, overlayMode],
   );
-  const overlayImage = useImage(overlaySrc || undefined);
 
   if (!backdrop) return null;
   const radius = Math.max(artboard.width, artboard.height) * 0.78;
@@ -34,8 +31,10 @@ export function BackdropTop({
         <Rect
           width={artboard.width}
           height={artboard.height}
-          fillPatternImage={overlayImage}
+          fillPatternImage={overlayImage as unknown as HTMLImageElement}
           fillPatternRepeat="repeat"
+          fillPatternX={offset.x * 0.25}
+          fillPatternY={offset.y * 0.25}
           fillPatternScaleX={artboard.width / SHADOW_OVERLAY_TILE}
           fillPatternScaleY={artboard.width / SHADOW_OVERLAY_TILE}
           opacity={backdrop.shadowOverlayOpacity}

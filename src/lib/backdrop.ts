@@ -1,3 +1,49 @@
+import type { Scene } from "@/lib/scene/types";
+import { annotationBounds } from "@/lib/scene/ops";
+import { clamp } from "@/lib/utils";
+
+export const BACKDROP_PARALLAX_LIMIT = 0.04;
+
+export function backdropParallaxOffset(scene: Scene): { x: number; y: number } {
+  const { width, height } = scene.artboard;
+  if (!scene.backdrop?.parallax || !(width > 0) || !(height > 0)) return { x: 0, y: 0 };
+
+  let x = 0;
+  let y = 0;
+  let weight = 0;
+  const add = (
+    bounds: { x: number; y: number; width: number; height: number },
+    opacity: number,
+    tilt?: { rx: number; ry: number },
+  ) => {
+    if (opacity <= 0) return;
+    const cx = (bounds.x + bounds.width / 2 - width / 2) * 2 / width;
+    const cy = (bounds.y + bounds.height / 2 - height / 2) * 2 / height;
+    const rx = tilt?.rx ?? 0;
+    const ry = tilt?.ry ?? 0;
+    if (![cx, cy, rx, ry, opacity].every(Number.isFinite)) return;
+    const influence = clamp(opacity, 0, 1);
+    x += (clamp(cx, -1, 1) * 0.75 + clamp(ry / 45, -1, 1) * 0.25) * influence;
+    y += (clamp(cy, -1, 1) * 0.75 + clamp(rx / 45, -1, 1) * 0.25) * influence;
+    weight += influence;
+  };
+
+  for (const shot of scene.shots) {
+    if (shot.visible !== false) add(shot, shot.opacity ?? 1, shot.tilt);
+  }
+  for (const node of scene.annotations) {
+    if (node.visible !== false && (node.opacity ?? 1) > 0) {
+      add(annotationBounds(node), node.opacity ?? 1, node.tilt);
+    }
+  }
+
+  const divisor = Math.max(1, weight);
+  return {
+    x: x ? -clamp(x / divisor, -1, 1) * width * BACKDROP_PARALLAX_LIMIT : 0,
+    y: y ? -clamp(y / divisor, -1, 1) * height * BACKDROP_PARALLAX_LIMIT : 0,
+  };
+}
+
 const filterCache = new Map<string, HTMLCanvasElement>();
 
 export function filterBackdropImage(
@@ -51,7 +97,7 @@ export const SHADOW_OVERLAYS: ShadowOverlayPreset[] = [
 
 export const SHADOW_OVERLAY_TILE = 640;
 
-const overlayCache = new Map<string, string>();
+const overlayCache = new Map<string, { canvas: HTMLCanvasElement; url?: string }>();
 
 function seeded(seed: number): () => number {
   let state = seed;
@@ -64,16 +110,16 @@ function seeded(seed: number): () => number {
   };
 }
 
-export function shadowOverlayDataUrl(id: string): string {
-  if (!id || id === "none") return "";
+export function shadowOverlayCanvas(id: string): HTMLCanvasElement | undefined {
+  if (id === "none" || !SHADOW_OVERLAYS.some((preset) => preset.id === id)) return undefined;
   const cached = overlayCache.get(id);
-  if (cached) return cached;
+  if (cached) return cached.canvas;
   const size = SHADOW_OVERLAY_TILE;
   const canvas = document.createElement("canvas");
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext("2d");
-  if (!ctx) return "";
+  if (!ctx) return undefined;
   ctx.fillStyle = "rgba(0,0,0,0.9)";
 
   if (id === "stripes") {
@@ -148,7 +194,13 @@ export function shadowOverlayDataUrl(id: string): string {
     }
   }
 
-  const url = canvas.toDataURL("image/png");
-  overlayCache.set(id, url);
-  return url;
+  overlayCache.set(id, { canvas });
+  return canvas;
+}
+
+export function shadowOverlayDataUrl(id: string): string {
+  const canvas = shadowOverlayCanvas(id);
+  const cached = overlayCache.get(id);
+  if (!canvas || !cached) return "";
+  return cached.url ??= canvas.toDataURL("image/png");
 }

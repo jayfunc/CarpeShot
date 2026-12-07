@@ -112,7 +112,7 @@ function parseDurationInput(text: string): number | null {
 
 const PERCENT_CHANNELS = new Set([
   "zoom", "opacity", "shadowOpacity", "vignette", "saturation",
-  "patternOpacity", "overlayOpacity", "noise",
+  "patternOpacity", "overlayOpacity", "shadowOverlayOpacity", "noise",
 ]);
 const ANGLE_CHANNELS = new Set(["rotation", "tiltX", "tiltY"]);
 const PIXEL_CHANNELS = new Set([
@@ -178,6 +178,13 @@ const CHANNEL_LABELS: Record<string, MessageKey> = {
   bgToR: "timeline.ch.bgToR",
   bgToG: "timeline.ch.bgToG",
   bgToB: "timeline.ch.bgToB",
+  patternR: "timeline.ch.patternR",
+  patternG: "timeline.ch.patternG",
+  patternB: "timeline.ch.patternB",
+  overlayR: "timeline.ch.overlayR",
+  overlayG: "timeline.ch.overlayG",
+  overlayB: "timeline.ch.overlayB",
+  shadowOverlayOpacity: "panel.shadowOverlayOpacity",
 };
 
 /** Keyframes that hold an entry for this element; drives per-layer diamonds. */
@@ -220,7 +227,8 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [time, setTime] = useState(0);
   const [playing, setPlaying] = useState(false);
-  const [autoKey, setAutoKey] = useState(true);
+  const autoKey = useEditor((s) => s.autoKey);
+  const setAutoKey = useEditor((s) => s.setAutoKey);
   const [thumbs, setThumbs] = useState<Array<{ t: number; data: string }>>([]);
   const [laneWidth, setLaneWidth] = useState(0);
   const [pendingInsert, setPendingInsert] = useState<{

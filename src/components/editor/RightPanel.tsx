@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "@/lib/i18n";
 import type { MessageKey } from "@/lib/i18n";
 import type { PointerEvent as ReactPointerEvent } from "react";
@@ -37,7 +37,6 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { ColorField } from "@/components/ui/color-picker";
 import {
   ASPECT_PRESETS,
-  DEFAULT_BACKDROP,
   GRADIENT_PRESETS,
   SOLID_PRESETS,
   backdropOf,
@@ -56,7 +55,7 @@ import type {
   Shot,
 } from "@/lib/scene/types";
 import { normalizeTiming, PRESET_OPTIONS, round2 } from "@/lib/scene/timing";
-import { extendTimelineForMaterials } from "@/lib/timeline";
+import { applySnapshotToScene, extendTimelineForMaterials } from "@/lib/timeline";
 import { applyDeviceShape, getDevice } from "@/lib/devices";
 import { CODE_THEME_OPTIONS, themeIdOf } from "@/lib/code";
 import { CODE_FONTS, TEXT_FONTS, fontIdOf, fontStack } from "@/lib/fonts";
@@ -126,10 +125,19 @@ function Swatch({
   );
 }
 
-function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (v: boolean) => void; label: string }) {
+function Toggle({ checked, onChange, label, animatable = false, discrete = false }: {
+  checked: boolean;
+  onChange: (v: boolean) => void;
+  label: string;
+  animatable?: boolean;
+  discrete?: boolean;
+}) {
   return (
     <div className="flex items-center justify-between">
-      <span className="text-xs text-muted-foreground">{label}</span>
+      <span className="flex items-center gap-1 text-xs text-muted-foreground">
+        {label}
+        {animatable ? <KeyframeHint discrete={discrete} /> : null}
+      </span>
       <Switch checked={checked} onCheckedChange={onChange} aria-label={label} />
     </div>
   );
@@ -363,6 +371,8 @@ function LayerRenameInput({
 export function RightPanel() {
   const { t } = useI18n();
   const scene = useEditor((s) => s.scene);
+  const previewSnapshot = useEditor((s) => s.previewSnapshot);
+  const editBackdrop = useEditor((s) => s.updateBackdrop);
   const selectedId = useEditor((s) => s.selectedId);
   const selectedKind = useEditor((s) => s.selectedKind);
   const update = useEditor((s) => s.update);
@@ -379,7 +389,10 @@ export function RightPanel() {
   const designScrollRef = useRef<HTMLDivElement>(null);
 
   const artboard = scene.artboard;
-  const backdrop = backdropOf(scene);
+  const backdrop = useMemo(
+    () => backdropOf(previewSnapshot ? applySnapshotToScene(scene, previewSnapshot) : scene),
+    [scene, previewSnapshot],
+  );
   const selectedShot =
     selectedKind === "shot" ? scene.shots.find((shot) => shot.id === selectedId) : undefined;
   const selectedDevice = selectedShot ? getDevice(selectedShot.device?.id) : undefined;
@@ -425,12 +438,7 @@ export function RightPanel() {
   };
 
   const updateBackdrop = (patch: Partial<BackdropSettings>, history = true) => {
-    update(
-      (s) => {
-        s.backdrop = { ...DEFAULT_BACKDROP, ...(s.backdrop ?? {}), ...patch };
-      },
-      { history },
-    );
+    editBackdrop(patch, { history });
   };
 
   const applyAutoBackground = () => {
@@ -944,8 +952,9 @@ export function RightPanel() {
                   suffix="%"
                   onChange={(value) => updateBackdrop({ vignette: value / 100 })}
                 />
-                <h3 className="pt-2 text-[11px] font-medium text-muted-foreground">
+                <h3 className="flex items-center gap-1 pt-2 text-[11px] font-medium text-muted-foreground">
                   {t("panel.pattern")}
+                  <KeyframeHint discrete />
                 </h3>
                 <Segmented
                   columns={3}
@@ -980,7 +989,10 @@ export function RightPanel() {
                       onChange={(value) => updateBackdrop({ patternScale: value })}
                     />
                     <label className="flex items-center justify-between text-xs text-muted-foreground">
-                      {t("panel.patternColor")}
+                      <span className="flex items-center gap-1">
+                        {t("panel.patternColor")}
+                        <KeyframeHint />
+                      </span>
                       <ColorField
                         value={backdrop.patternColor}
                         onChange={(color) => updateBackdrop({ patternColor: color })}
@@ -992,6 +1004,7 @@ export function RightPanel() {
                 ) : null}
                 <Toggle
                   label={t("panel.overlayTint")}
+                  animatable
                   checked={backdrop.overlayOpacity > 0}
                   onChange={(enabled) =>
                     updateBackdrop({ overlayOpacity: enabled ? 0.12 : 0 })
@@ -1009,7 +1022,10 @@ export function RightPanel() {
                       onChange={(value) => updateBackdrop({ overlayOpacity: value / 100 })}
                     />
                     <label className="flex items-center justify-between text-xs text-muted-foreground">
-                      {t("panel.overlayColor")}
+                      <span className="flex items-center gap-1">
+                        {t("panel.overlayColor")}
+                        <KeyframeHint />
+                      </span>
                       <ColorField
                         value={backdrop.overlayColor}
                         onChange={(color) => updateBackdrop({ overlayColor: color })}
@@ -1021,11 +1037,17 @@ export function RightPanel() {
                 ) : null}
                 <Toggle
                   label={t("panel.parallax")}
+                  animatable
+                  discrete
                   checked={backdrop.parallax}
                   onChange={(parallax) => updateBackdrop({ parallax })}
                 />
-                <h3 className="pt-2 text-[11px] font-medium text-muted-foreground">
+                <p className="text-[11px] leading-relaxed text-muted-foreground/70">
+                  {t("panel.parallaxHint")}
+                </p>
+                <h3 className="flex items-center gap-1 pt-2 text-[11px] font-medium text-muted-foreground">
                   {t("panel.shadowOverlay")}
+                  <KeyframeHint discrete />
                 </h3>
                 <div className="grid grid-cols-3 gap-1.5">
                   {SHADOW_OVERLAYS.filter((preset) => preset.id !== "none").map((preset) => {
@@ -1034,6 +1056,7 @@ export function RightPanel() {
                       <button
                         key={preset.id}
                         type="button"
+                        aria-pressed={active}
                         onClick={() =>
                           updateBackdrop({
                             shadowOverlayId: active ? "none" : preset.id,
@@ -1064,6 +1087,7 @@ export function RightPanel() {
                   <>
                     <SliderRow
                       label={t("panel.shadowOverlayOpacity")}
+                      animatable
                       value={Math.round(backdrop.shadowOverlayOpacity * 100)}
                       min={5}
                       max={80}
@@ -1072,6 +1096,10 @@ export function RightPanel() {
                         updateBackdrop({ shadowOverlayOpacity: value / 100 })
                       }
                     />
+                    <div className="flex items-center gap-1 text-xs text-muted-foreground">
+                      {t("panel.shadowOverlayMode")}
+                      <KeyframeHint discrete />
+                    </div>
                     <Segmented
                       columns={2}
                       size="sm"

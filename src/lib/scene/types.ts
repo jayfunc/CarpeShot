@@ -120,6 +120,17 @@ export interface BackdropAnimValues {
   overlayOpacity: number;
   noise: number;
   artboardRadius: number;
+  pattern?: PatternId;
+  patternR?: number;
+  patternG?: number;
+  patternB?: number;
+  overlayR?: number;
+  overlayG?: number;
+  overlayB?: number;
+  shadowOverlayId?: string;
+  shadowOverlayOpacity?: number;
+  shadowOverlayMode?: "overlay" | "underlay";
+  parallax?: boolean;
   /** Gradient/solid colours split into RGB channels so keyframes can interpolate them. */
   bgFromR?: number;
   bgFromG?: number;

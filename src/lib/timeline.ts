@@ -104,7 +104,20 @@ function backgroundChannels(background: Background): Partial<BackdropAnimValues>
 
 export function captureBackdropValues(scene: Scene): BackdropAnimValues {
   const backdrop = { ...DEFAULT_BACKDROP, ...(scene.backdrop ?? {}) };
+  const [patternR, patternG, patternB] = parseHex(backdrop.patternColor);
+  const [overlayR, overlayG, overlayB] = parseHex(backdrop.overlayColor);
   return {
+    pattern: backdrop.pattern,
+    patternR,
+    patternG,
+    patternB,
+    overlayR,
+    overlayG,
+    overlayB,
+    shadowOverlayId: backdrop.shadowOverlayId,
+    shadowOverlayOpacity: backdrop.shadowOverlayOpacity,
+    shadowOverlayMode: backdrop.shadowOverlayMode,
+    parallax: backdrop.parallax,
     vignette: backdrop.vignette,
     blur: backdrop.blur,
     saturation: backdrop.saturation,
@@ -278,6 +291,37 @@ function sampleSparse<T extends object>(
   return output as T;
 }
 
+const DISCRETE_BACKDROP_DEFAULTS = {
+  pattern: DEFAULT_BACKDROP.pattern,
+  shadowOverlayId: DEFAULT_BACKDROP.shadowOverlayId,
+  shadowOverlayMode: DEFAULT_BACKDROP.shadowOverlayMode,
+  parallax: DEFAULT_BACKDROP.parallax,
+};
+
+function sampleDiscreteBackdrop(
+  samples: AnimSample<BackdropAnimValues>[],
+  time: number,
+  fallback: BackdropAnimValues,
+): Pick<BackdropAnimValues, keyof typeof DISCRETE_BACKDROP_DEFAULTS> {
+  const output: Record<string, string | boolean> = {};
+  for (const key of Object.keys(DISCRETE_BACKDROP_DEFAULTS) as Array<keyof typeof DISCRETE_BACKDROP_DEFAULTS>) {
+    const defaultValue = DISCRETE_BACKDROP_DEFAULTS[key];
+    const authored = samples.filter((sample) => typeof sample.value[key] === typeof defaultValue);
+    if (!authored.length) {
+      output[key] = fallback[key] ?? defaultValue;
+      continue;
+    }
+    // An older initial snapshot must not inherit a newly authored discrete value from the live scene.
+    let value = samples[0]?.value[key] ?? defaultValue;
+    for (const sample of authored) {
+      if (sample.t > time) break;
+      value = sample.value[key]!;
+    }
+    output[key] = value;
+  }
+  return output;
+}
+
 function lerpValues(
   a: ShotAnimValues,
   b: ShotAnimValues,
@@ -360,17 +404,15 @@ export function sampleTimelineSnapshot(
       noise: 0,
       artboardRadius: 0,
     };
-  const backdrop = sampleSparse(
-    keyframes.flatMap((keyframe) =>
-      keyframe.state.backdrop
-        ? [{ t: keyframe.t, value: keyframe.state.backdrop, out: keyframe.out }]
-        : [],
-    ),
-    time,
-    backdropBase,
-    easing,
-    channelKey("backdrop", null, ""),
+  const backdropSamples = keyframes.flatMap((keyframe) =>
+    keyframe.state.backdrop
+      ? [{ t: keyframe.t, value: keyframe.state.backdrop, out: keyframe.out }]
+      : [],
   );
+  const backdrop = {
+    ...sampleSparse(backdropSamples, time, backdropBase, easing, channelKey("backdrop", null, "")),
+    ...sampleDiscreteBackdrop(backdropSamples, time, backdropBase),
+  };
 
   return { shots, annotations, backdrop };
 }
@@ -494,9 +536,23 @@ export function applySnapshotToScene(base: Scene, snapshot: AnimSnapshot): Scene
       bgToR,
       bgToG,
       bgToB,
+      patternR,
+      patternG,
+      patternB,
+      overlayR,
+      overlayG,
+      overlayB,
       ...backdrop
     } = snapshot.backdrop;
-    next.backdrop = { ...DEFAULT_BACKDROP, ...(next.backdrop ?? {}), ...backdrop };
+    const patternColor = rgb(patternR, patternG, patternB);
+    const overlayColor = rgb(overlayR, overlayG, overlayB);
+    next.backdrop = {
+      ...DEFAULT_BACKDROP,
+      ...(next.backdrop ?? {}),
+      ...backdrop,
+      ...(patternColor ? { patternColor: toHex(patternColor) } : {}),
+      ...(overlayColor ? { overlayColor: toHex(overlayColor) } : {}),
+    };
     next.artboard = { ...next.artboard, noise, radius: artboardRadius };
     next.artboard.background = applyBackgroundChannels(
       next.artboard.background,
@@ -527,11 +583,11 @@ function mergeSnapshot(previous: AnimSnapshot, patch: AnimSnapshot): AnimSnapsho
   return merged;
 }
 
-function numericPatch<T extends object>(previous: T | undefined, next: T): T | null {
-  const patch: Record<string, number> = {};
+function channelPatch<T extends object>(previous: T | undefined, next: T): T | null {
+  const patch: Record<string, number | string | boolean> = {};
   let changed = false;
   for (const [key, value] of Object.entries(next)) {
-    if (typeof value !== "number") continue;
+    if (typeof value !== "number" && typeof value !== "string" && typeof value !== "boolean") continue;
     const before = previous ? (previous as Record<string, unknown>)[key] : undefined;
     if (before !== value) {
       patch[key] = value;
@@ -547,21 +603,32 @@ export function diffSnapshot(previous: AnimSnapshot, next: AnimSnapshot): AnimSn
   const annotations: Record<string, AnnotationAnimValues> = {};
   let changed = false;
   for (const [id, values] of Object.entries(next.shots)) {
-    const patch = numericPatch(previous.shots[id], values);
+    const patch = channelPatch(previous.shots[id], values);
     if (patch) {
       shots[id] = patch;
       changed = true;
     }
   }
   for (const [id, values] of Object.entries(next.annotations ?? {})) {
-    const patch = numericPatch(previous.annotations?.[id], values);
+    const patch = channelPatch(previous.annotations?.[id], values);
     if (patch) {
       annotations[id] = patch;
       changed = true;
     }
   }
-  const backdrop = next.backdrop ? numericPatch(previous.backdrop, next.backdrop) : null;
-  if (backdrop) changed = true;
+  const backdrop = next.backdrop ? channelPatch(previous.backdrop, next.backdrop) : null;
+  if (backdrop && next.backdrop) {
+    // RGB components share one color key, even when a component stays unchanged.
+    for (const channels of [["patternR", "patternG", "patternB"], ["overlayR", "overlayG", "overlayB"]] as const) {
+      if (channels.some((key) => backdrop[key] !== undefined)) {
+        for (const key of channels) {
+          const value = next.backdrop[key];
+          if (value !== undefined) backdrop[key] = value;
+        }
+      }
+    }
+    changed = true;
+  }
   if (!changed) return null;
   return { shots, annotations, ...(backdrop ? { backdrop } : {}) };
 }

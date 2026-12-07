@@ -17,11 +17,12 @@ const hooks = registerHooks({
   },
 });
 let getTimelineChannelSegments, sampleTimelineSnapshot, easeValue, findTrackKeyframeAt, removeTrackKeyframeAt;
-let snapshotTracks, snapshotScene, upsertTimelineKeyframe;
+let snapshotTracks, snapshotScene, upsertTimelineKeyframe, diffSnapshot, applySnapshotToScene, useEditor;
 try {
   ({ getTimelineChannelSegments, sampleTimelineSnapshot, easeValue, findTrackKeyframeAt, removeTrackKeyframeAt,
-    snapshotTracks, snapshotScene, upsertTimelineKeyframe } =
+    snapshotTracks, snapshotScene, upsertTimelineKeyframe, diffSnapshot, applySnapshotToScene } =
     await import("../src/lib/timeline.ts"));
+  ({ useEditor } = await import("../src/lib/store.ts"));
 } finally {
   hooks.deregister();
 }
@@ -325,4 +326,149 @@ test("backdrop and all RGB channels use null-id keys and independent sparse inte
   assertRows(details(tl, 4.001, snapshot, "backdrop", null), []);
   assertRows(details(tl, 1, { shots: {}, backdrop }, "backdrop", null), expected.slice(0, 2));
   assertRows(details(tl, 1, { shots: {} }, "backdrop", null), []);
+});
+
+const backdropScene = (backdrop = {}) => ({
+  version: 1,
+  artboard: { width: 1000, height: 800, noise: 0, radius: 12, background: { type: "solid", color: "#123456" } },
+  shots: [], annotations: [],
+  backdrop: {
+    vignette: 0, blur: 0, saturation: 1, opacity: 1, patternOpacity: 0.12, patternScale: 16,
+    pattern: "none", patternColor: "#ffffff", overlayColor: "#000000", overlayOpacity: 0,
+    shadowOverlayId: "none", shadowOverlayOpacity: 0.3, shadowOverlayMode: "overlay", parallax: false,
+    ...backdrop,
+  },
+});
+
+test("backdrop snapshots round-trip colors, texture choices and switches without leaking RGB channels", () => {
+  const scene = freeze(backdropScene({ pattern: "dots", patternColor: "#123456", overlayColor: "#abcdef",
+    shadowOverlayId: "leaves", shadowOverlayOpacity: 0.65, shadowOverlayMode: "underlay", parallax: true }));
+  const snapshot = snapshotTracks(scene, [{ kind: "backdrop", id: null }]);
+  assert.deepEqual([snapshot.backdrop.patternR, snapshot.backdrop.patternG, snapshot.backdrop.patternB], [18, 52, 86]);
+  assert.deepEqual([snapshot.backdrop.overlayR, snapshot.backdrop.overlayG, snapshot.backdrop.overlayB], [171, 205, 239]);
+  assert.deepEqual(applySnapshotToScene(backdropScene(), snapshot), scene);
+});
+
+for (const [prop, from, to] of [
+  ["pattern", "none", "cross"], ["shadowOverlayId", "none", "bokeh"],
+  ["shadowOverlayMode", "overlay", "underlay"], ["parallax", false, true],
+]) {
+  test(`${prop} auto-key captures both directions and holds until exact key time`, () => {
+    const a = snapshotScene(backdropScene({ [prop]: from }));
+    const b = snapshotScene(backdropScene({ [prop]: to }));
+    const patch = diffSnapshot(a, b);
+    assert.deepEqual(patch, { shots: {}, annotations: {}, backdrop: { [prop]: to } });
+    assert.deepEqual(diffSnapshot(b, a).backdrop, { [prop]: from });
+    const tl = timeline([frame(0, a, { easing: "back" }), frame(2, { backdrop: { blur: 7 } }),
+      frame(4, patch), frame(6, { backdrop: { [prop]: from } })], "back");
+    for (const [time, expected] of [[0, from], [3.999, from], [4, to], [5, to], [5.999, to], [6, from], [8, from]]) {
+      assert.equal(sampleTimelineSnapshot(tl, time / 8, b).backdrop[prop], expected);
+    }
+    assert.ok(details(tl, 2, b, "backdrop", null).every((segment) => segment.prop !== prop));
+  });
+
+  test(`legacy first backdrop key uses the old ${prop} default only when that channel is animated`, () => {
+    const legacy = snapshotScene(backdropScene());
+    for (const key of ["pattern", "shadowOverlayId", "shadowOverlayMode", "parallax"]) delete legacy.backdrop[key];
+    const live = snapshotScene(backdropScene({ [prop]: to }));
+    const tl = timeline([frame(0, legacy), frame(4, { backdrop: { [prop]: to } }),
+      frame(5, { backdrop: { blur: 3 } })]);
+    assert.equal(sampleTimelineSnapshot(tl, 0, live).backdrop[prop], from);
+    assert.equal(sampleTimelineSnapshot(tl, 3 / 8, live).backdrop[prop], from);
+    assert.equal(sampleTimelineSnapshot(tl, 4 / 8, live).backdrop[prop], to);
+    assert.equal(sampleTimelineSnapshot(tl, 7 / 8, live).backdrop[prop], to);
+    assert.equal(sampleTimelineSnapshot(timeline([frame(0, legacy)]), 0, live).backdrop[prop], to);
+  });
+}
+
+test("pattern and tint RGB plus texture opacity interpolate with per-channel easing", () => {
+  const a = snapshotScene(backdropScene({ patternColor: "#000000", overlayColor: "#ff0000", shadowOverlayOpacity: 0 }));
+  const b = snapshotScene(backdropScene({ patternColor: "#ffffff", overlayColor: "#0000ff", shadowOverlayOpacity: 1 }));
+  const tl = timeline([frame(0, a, { easing: "smooth", channels: { "backdrop:patternR": "easeIn" } }),
+    frame(1, { backdrop: { pattern: "dots" } }), frame(4, diffSnapshot(a, b))]);
+  const sampled = sampleTimelineSnapshot(tl, 2 / 8, b);
+  assert.equal(sampled.backdrop.patternR, 31.875);
+  assert.equal(sampled.backdrop.patternG, 127.5);
+  assert.equal(sampled.backdrop.overlayR, 127.5);
+  assert.equal(sampled.backdrop.overlayB, 127.5);
+  assert.equal(sampled.backdrop.shadowOverlayOpacity, 0.5);
+  const result = applySnapshotToScene(backdropScene(), sampled);
+  assert.equal(result.backdrop.patternColor, "#208080");
+  assert.equal(result.backdrop.overlayColor, "#800080");
+  assertSampling(tl, 2, b, "backdrop", null);
+});
+
+test("color keys retain unchanged RGB components between neighboring color edits", () => {
+  for (const field of ["patternColor", "overlayColor"]) {
+    const a = snapshotScene(backdropScene({ [field]: "#ffffff" }));
+    const b = snapshotScene(backdropScene({ [field]: "#ff0000" }));
+    const c = snapshotScene(backdropScene({ [field]: "#0000ff" }));
+    const tl = timeline([frame(0, a), frame(2, diffSnapshot(a, b)), frame(4, diffSnapshot(b, c))], "smooth");
+    for (const [time, color] of [[0, "#ffffff"], [1, "#ff8080"], [2, "#ff0000"], [3, "#800080"], [4, "#0000ff"]]) {
+      const result = applySnapshotToScene(backdropScene(), sampleTimelineSnapshot(tl, time / 8, c));
+      assert.equal(result.backdrop[field], color);
+    }
+  }
+});
+
+test("backdrop channels persist through JSON save/load, sparse merge and disabled textures", () => {
+  const scene = backdropScene({ pattern: "dots", shadowOverlayId: "leaves", parallax: true });
+  const a = snapshotScene(scene);
+  const b = snapshotScene(backdropScene());
+  let keys = upsertTimelineKeyframe([], 0, a, { easing: "easeOut" });
+  keys = upsertTimelineKeyframe(keys, 4, diffSnapshot(a, b), { easing: "back" });
+  keys = upsertTimelineKeyframe(keys, 4, { shots: {}, backdrop: { shadowOverlayOpacity: 0.8 } });
+  assert.deepEqual(keys[1].out, { easing: "back" });
+  scene.timeline = timeline(keys);
+  const restored = JSON.parse(JSON.stringify(scene));
+  for (const time of [0, 1, 3.999, 4, 8]) {
+    const sampled = sampleTimelineSnapshot(scene.timeline, time / 8, snapshotScene(scene));
+    const reloaded = sampleTimelineSnapshot(restored.timeline, time / 8, snapshotScene(restored));
+    assert.deepEqual(reloaded, sampled);
+    assert.equal(applySnapshotToScene(restored, reloaded).backdrop.pattern, time < 4 ? "dots" : "none");
+  }
+});
+
+for (const patch of [
+  { pattern: "dots" }, { patternColor: "#ff0000" }, { overlayColor: "#ff0000" },
+  { parallax: true }, { shadowOverlayId: "stripes" }, { shadowOverlayMode: "underlay" },
+  { shadowOverlayOpacity: 0.8 },
+]) {
+  test(`editing ${Object.keys(patch)[0]} at the playhead records a value equal to the live scene`, () => {
+    const saved = useEditor.getState();
+    const scene = backdropScene(patch);
+    const initial = snapshotScene(backdropScene());
+    scene.timeline = timeline([frame(0, initial, { easing: "easeIn" }), frame(4, snapshotScene(scene))]);
+    useEditor.setState({ scene, autoKey: true, previewSnapshot: initial, previewTime: 0, past: [], future: [] });
+    try {
+      useEditor.getState().updateBackdrop(patch);
+      const current = useEditor.getState();
+      assert.deepEqual(current.scene.timeline.keyframes[0].out, { easing: "easeIn" });
+      const rendered = applySnapshotToScene(current.scene, sampleTimelineSnapshot(current.scene.timeline, 0, snapshotScene(current.scene)));
+      for (const [key, value] of Object.entries(patch)) assert.equal(rendered.backdrop[key], value);
+      assert.equal(current.past.length, 1);
+      current.undo();
+      assert.deepEqual(useEditor.getState().scene.timeline, scene.timeline);
+      useEditor.getState().redo();
+      assert.deepEqual(useEditor.getState().scene.timeline, current.scene.timeline);
+    } finally { useEditor.setState(saved); }
+  });
+}
+
+test("backdrop edits respect disabled auto-key and do not key unrelated sampled values", () => {
+  const saved = useEditor.getState();
+  const scene = backdropScene();
+  const initial = snapshotScene(scene);
+  scene.timeline = timeline([frame(0, initial), frame(4, { backdrop: { patternScale: 32 } })]);
+  const previewSnapshot = sampleTimelineSnapshot(scene.timeline, 2 / 8, initial);
+  useEditor.setState({ scene, autoKey: false, previewSnapshot, previewTime: 2, past: [], future: [] });
+  try {
+    useEditor.getState().updateBackdrop({ pattern: "dots" });
+    assert.deepEqual(useEditor.getState().scene.timeline, scene.timeline);
+    useEditor.getState().setAutoKey(true);
+    useEditor.getState().updateBackdrop({ pattern: "grid" });
+    assert.deepEqual(useEditor.getState().scene.timeline.keyframes.find((key) => key.t === 2).state,
+      { shots: {}, annotations: {}, backdrop: { pattern: "grid" } });
+    assert.equal(useEditor.getState().scene.backdrop.patternScale, 16);
+  } finally { useEditor.setState(saved); }
 });

@@ -1,10 +1,10 @@
 "use client";
 
 import { create } from "zustand";
-import type { AnimSnapshot, Scene, SelectionKind, Tool } from "@/lib/scene/types";
+import type { AnimSnapshot, BackdropSettings, Scene, SelectionKind, Tool } from "@/lib/scene/types";
 import type { Language } from "@/lib/i18n";
-import { baseScene } from "@/lib/scene/defaults";
-import { normalizeTimeline } from "@/lib/timeline";
+import { backdropOf, baseScene } from "@/lib/scene/defaults";
+import { applySnapshotToScene, captureBackdropValues, diffSnapshot, normalizeTimeline, upsertTimelineKeyframe } from "@/lib/timeline";
 import { uid } from "@/lib/utils";
 
 const MAX_HISTORY = 60;
@@ -30,6 +30,7 @@ interface EditorState {
   sceneEpoch: number;
   previewSnapshot: AnimSnapshot | null;
   previewTime: number | null;
+  autoKey: boolean;
   palette: string[];
   accent: string;
   language: Language;
@@ -43,6 +44,8 @@ interface EditorState {
   editingId: string | null;
 
   update: (mutator: (scene: Scene) => void, opts?: { history?: boolean }) => void;
+  updateBackdrop: (patch: Partial<BackdropSettings>, opts?: { history?: boolean }) => void;
+  setAutoKey: (enabled: boolean) => void;
   setPreviewSnapshot: (snapshot: AnimSnapshot | null, time?: number | null) => void;
   setPalette: (palette: string[]) => void;
   setAccent: (accent: string) => void;
@@ -64,6 +67,7 @@ export const useEditor = create<EditorState>()((set, get) => ({
   sceneEpoch: 0,
   previewSnapshot: null,
   previewTime: null,
+  autoKey: true,
   palette: [],
   accent: "",
   language: initialLanguage,
@@ -86,6 +90,29 @@ export const useEditor = create<EditorState>()((set, get) => ({
       past: history ? [...state.past.slice(-(MAX_HISTORY - 1)), state.scene] : state.past,
       future: history ? [] : state.future,
     });
+  },
+
+  updateBackdrop(patch, opts) {
+    const state = get();
+    const displayed = state.previewSnapshot
+      ? applySnapshotToScene(state.scene, state.previewSnapshot)
+      : state.scene;
+    const edited = { ...displayed, backdrop: { ...backdropOf(displayed), ...patch } };
+    const keyed = diffSnapshot(
+      { shots: {}, backdrop: captureBackdropValues(displayed) },
+      { shots: {}, backdrop: captureBackdropValues(edited) },
+    );
+    state.update((scene) => {
+      scene.backdrop = { ...backdropOf(scene), ...patch };
+      // An edit may equal the live value yet differ from the value at the playhead.
+      if (state.autoKey && scene.timeline && state.previewTime !== null && keyed) {
+        scene.timeline.keyframes = upsertTimelineKeyframe(scene.timeline.keyframes, state.previewTime, keyed);
+      }
+    }, opts);
+  },
+
+  setAutoKey(autoKey) {
+    set({ autoKey });
   },
 
   beginGesture() {

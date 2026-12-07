@@ -1,19 +1,18 @@
 import type { PatternId } from "@/lib/scene/types";
 
-const cache = new Map<string, string>();
+const cache = new Map<PatternId, { color: string; canvas: HTMLCanvasElement }>();
 const CELL = 64;
 const SPACING = 32;
 
-export function patternDataUrl(id: PatternId, color: string): string {
-  if (id === "none") return "";
-  const key = `${id}:${color}`;
-  const cached = cache.get(key);
-  if (cached) return cached;
+export function patternCanvas(id: PatternId, color: string): HTMLCanvasElement | undefined {
+  if (id === "none") return undefined;
+  const cached = cache.get(id);
+  if (cached?.color === color) return cached.canvas;
   const canvas = document.createElement("canvas");
   canvas.width = CELL;
   canvas.height = CELL;
   const ctx = canvas.getContext("2d");
-  if (!ctx) return "";
+  if (!ctx) return undefined;
   ctx.strokeStyle = color;
   ctx.fillStyle = color;
   ctx.lineWidth = 2;
@@ -47,7 +46,6 @@ export function patternDataUrl(id: PatternId, color: string): string {
     ctx.stroke();
   }
 
-  const url = canvas.toDataURL("image/png");
-  cache.set(key, url);
-  return url;
+  cache.set(id, { color, canvas });
+  return canvas;
 }
