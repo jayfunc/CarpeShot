@@ -55,6 +55,7 @@ import type {
   Shot,
 } from "@/lib/scene/types";
 import { normalizeTiming, PRESET_OPTIONS, round2 } from "@/lib/scene/timing";
+import { extendTimelineForMaterials } from "@/lib/timeline";
 import { applyDeviceShape, getDevice } from "@/lib/devices";
 import { CODE_THEME_OPTIONS, themeIdOf } from "@/lib/code";
 import { CODE_FONTS, TEXT_FONTS, fontIdOf, fontStack } from "@/lib/fonts";
@@ -1457,8 +1458,9 @@ export function RightPanel() {
                           src: info.poster,
                           height,
                           name: baseName(file.name),
-                          video: { src, aspect: info.width / info.height },
+                          video: { src, aspect: info.width / info.height, duration: info.duration },
                         });
+                        update((s) => extendTimelineForMaterials(s), { history: false });
                       } catch {
                         toast(t("toast.couldNotRead", { name: file.name }));
                       }

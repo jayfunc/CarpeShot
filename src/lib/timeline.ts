@@ -266,6 +266,41 @@ export function sampleTimelineSnapshot(
   return { shots, annotations, backdrop };
 }
 
+/** Rightmost authored content (video length, keyframes, timing), the timeline floor. */
+export function minimumTimelineDuration(scene: Scene): number {
+  let longest = 0;
+  const consider = (seconds: number | undefined) => {
+    if (typeof seconds === "number" && Number.isFinite(seconds) && seconds > longest) {
+      longest = seconds;
+    }
+  };
+  for (const shot of scene.shots) {
+    consider(shot.video?.duration);
+    consider(shot.timing?.out);
+  }
+  for (const annotation of scene.annotations) {
+    consider(annotation.timing?.out);
+  }
+  for (const keyframe of scene.timeline?.keyframes ?? []) {
+    consider(keyframe.t);
+  }
+  return Math.max(1, Math.ceil(longest * 100) / 100);
+}
+
+/** Grows the timeline so its duration covers every imported video. */
+export function extendTimelineForMaterials(scene: Scene): void {
+  const floor = minimumTimelineDuration(scene);
+  const current = scene.timeline?.duration ?? 5;
+  if (floor <= current) return;
+  const base = scene.timeline ?? {
+    duration: floor,
+    loop: true,
+    easing: "smooth" as const,
+    keyframes: [],
+  };
+  scene.timeline = { ...base, duration: floor };
+}
+
 /** Applies an interpolated snapshot onto a cloned scene for rendering. */
 export function applySnapshotToScene(base: Scene, snapshot: AnimSnapshot): Scene {
   const next = structuredClone(base);
@@ -512,64 +547,6 @@ function sampleLegacyTrack(
     }
   }
   return resolve(last);
-}
-
-export interface CameraValues {
-  zoom: number;
-  rotation: number;
-  x: number;
-  y: number;
-}
-
-interface Transformable {
-  offset: (point?: { x: number; y: number }) => unknown;
-  position: (point?: { x: number; y: number }) => unknown;
-  scale: (point?: { x: number; y: number }) => unknown;
-  rotation: (value?: number) => unknown;
-}
-
-export function applySceneTransform(
-  shots: Transformable | null,
-  backdrop: Transformable | null,
-  artboard: { width: number; height: number },
-  camera: CameraValues,
-  parallax: boolean,
-): void {
-  const cx = artboard.width / 2;
-  const cy = artboard.height / 2;
-  if (shots) {
-    shots.offset({ x: cx, y: cy });
-    shots.position({ x: cx + camera.x, y: cy + camera.y });
-    shots.scale({ x: camera.zoom, y: camera.zoom });
-    shots.rotation(camera.rotation);
-  }
-  if (backdrop) {
-    if (parallax) {
-      const zoom = 1 + (camera.zoom - 1) * 0.3;
-      backdrop.offset({ x: cx, y: cy });
-      backdrop.position({ x: cx - camera.x * 0.35, y: cy - camera.y * 0.35 });
-      backdrop.scale({ x: zoom, y: zoom });
-      backdrop.rotation(0);
-    } else {
-      backdrop.offset({ x: 0, y: 0 });
-      backdrop.position({ x: 0, y: 0 });
-      backdrop.scale({ x: 1, y: 1 });
-      backdrop.rotation(0);
-    }
-  }
-}
-
-export function resetSceneTransform(
-  shots: Transformable | null,
-  backdrop: Transformable | null,
-): void {
-  for (const node of [shots, backdrop]) {
-    if (!node) continue;
-    node.offset({ x: 0, y: 0 });
-    node.position({ x: 0, y: 0 });
-    node.scale({ x: 1, y: 1 });
-    node.rotation(0);
-  }
 }
 
 /** Upgrades the older composition/track timeline format into snapshot keyframes. */

@@ -18,6 +18,7 @@ import {
 import { useEditor } from "@/lib/store";
 import { demoScene } from "@/lib/scene/defaults";
 import { addShot, duplicateAnnotation } from "@/lib/scene/ops";
+import { extendTimelineForMaterials } from "@/lib/timeline";
 import { LAST_PROJECT_KEY, getProject, putProject } from "@/lib/storage";
 import type { SocialPost } from "@/lib/social";
 import { loadVideoInfo } from "@/lib/video";
@@ -231,7 +232,8 @@ export function EditorRoot() {
                   { width: info.width, height: info.height },
                   baseName(file.name),
                 );
-                shot.video = { src, aspect: info.width / info.height };
+                shot.video = { src, aspect: info.width / info.height, duration: info.duration };
+                extendTimelineForMaterials(s);
                 createdId = shot.id;
               },
               { history: true },

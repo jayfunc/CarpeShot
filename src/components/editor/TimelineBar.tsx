@@ -35,6 +35,7 @@ import {
   channelKey,
   diffSnapshot,
   keyframeHasElement,
+  minimumTimelineDuration,
   moveTimelineKeyframe,
   removeElementFromKeyframeAt,
   removeTimelineKeyframeAt,
@@ -79,6 +80,33 @@ function formatTime(seconds: number): string {
   const secs = Math.floor((total % 6000) / 100);
   const hundredths = total % 100;
   return `${String(minutes).padStart(2, "0")}:${String(secs).padStart(2, "0")}.${String(hundredths).padStart(2, "0")}`;
+}
+
+/** Reads `mm:ss.cc`, plain seconds, or a digit-only timecode from the field. */
+function parseDurationInput(text: string): number | null {
+  const value = text.trim();
+  if (!value) return null;
+  if (value.includes(":")) {
+    const parts = value.split(":");
+    if (parts.length !== 2) return null;
+    const minutes = Number(parts[0]);
+    const seconds = Number(parts[1]);
+    if (!Number.isFinite(minutes) || !Number.isFinite(seconds)) return null;
+    return minutes * 60 + seconds;
+  }
+  if (/^\d+$/.test(value)) {
+    // Digit-only input is read like a timecode: `700` = 7.00s, `000700` = 00:07.00.
+    if (value.length <= 2) return Number(value);
+    if (value.length <= 4) return Number(value) / 100;
+    const padded = value.padStart(6, "0").slice(-6);
+    return (
+      Number(padded.slice(0, 2)) * 60 +
+      Number(padded.slice(2, 4)) +
+      Number(padded.slice(4)) / 100
+    );
+  }
+  const seconds = Number(value);
+  return Number.isFinite(seconds) ? seconds : null;
 }
 
 const SHOT_CHANNELS = [
@@ -180,6 +208,7 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
   const [keyDragPreview, setKeyDragPreview] = useState<{ from: number; to: number } | null>(null);
 
   const thumbsRef = useRef(thumbs);
+  const thumbsKeyRef = useRef<string | null>(null);
   const copiedKeyframeRef = useRef<TimelineKeyframe | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const lanesRef = useRef<HTMLDivElement>(null);
@@ -262,7 +291,7 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
       const latest = useEditor.getState();
       if (latest.previewSnapshot) {
         const total = latest.scene.timeline?.duration ?? 5;
-        canvasRef.current?.previewTimeline(total > 0 ? at / total : 0, playingRef.current);
+        canvasRef.current?.previewTimeline(total > 0 ? at / total : 0);
       }
     });
   }, [canvasRef]);
@@ -271,10 +300,16 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
   const keyPos = (t: number) =>
     keyDragPreview && Math.abs(t - keyDragPreview.from) <= 0.001 ? keyDragPreview.to : t;
 
+  // The canvas mirrors the playhead, so element in/out windows apply while paused too.
+  const syncPreview = useCallback(() => {
+    const total = durationRef.current;
+    canvasRef.current?.previewTimeline(total > 0 ? timeRef.current / total : 0);
+  }, [canvasRef]);
+
   useEffect(() => {
     if (!ready || !open) return;
-    canvasRef.current?.previewTimeline(progress, playing);
-  }, [progress, playing, signature, ready, open, canvasRef]);
+    canvasRef.current?.previewTimeline(progress);
+  }, [progress, signature, ready, open, canvasRef]);
 
   const timeAtClientX = useCallback(
     (clientX: number) => {
@@ -438,36 +473,54 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
     return () => cancelAnimationFrame(raf);
   }, [playing, duration, timeline?.loop, open]);
 
+  const timingSignature = useMemo(
+    () =>
+      JSON.stringify([
+        scene.shots.map((shot) => shot.timing ?? null),
+        scene.annotations.map((node) => node.timing ?? null),
+      ]),
+    [scene.shots, scene.annotations],
+  );
+
   useEffect(() => {
     if (!ready || !open) return;
     const canvas = canvasRef.current;
     let cancelled = false;
     const timer = window.setTimeout(() => {
       void (async () => {
-        if (!canvas || !keyframes.length) {
-          setThumbs([]);
-          canvas?.previewTimeline(progress, playingRef.current);
-          return;
-        }
-        const existing = new Map(thumbsRef.current.map((item) => [item.t.toFixed(2), item.data]));
-        const current = Math.round(timeRef.current * 100) / 100;
-        const items: Array<{ t: number; data: string }> = [];
-        for (const keyframe of [...keyframes].sort((a, b) => a.t - b.t).slice(0, 10)) {
-          const t = Math.round(keyframe.t * 100) / 100;
-          const cached = existing.get(t.toFixed(2));
-          if (cached && t !== current) {
-            items.push({ t, data: cached });
-            continue;
+        try {
+          if (!canvas || !keyframes.length) {
+            setThumbs([]);
+            return;
           }
-          const data =
-            t === current
-              ? await canvas.captureCurrentThumbnail(132)
-              : await canvas.captureThumbnail(duration ? t / duration : 0, 132);
-          if (cancelled) return;
-          items.push({ t, data });
+          const existing = new Map(
+            (thumbsKeyRef.current === timingSignature ? thumbsRef.current : []).map((item) => [
+              item.t.toFixed(2),
+              item.data,
+            ]),
+          );
+          const items: Array<{ t: number; data: string }> = [];
+          for (const keyframe of [...keyframes].sort((a, b) => a.t - b.t).slice(0, 10)) {
+            if (cancelled) return;
+            const t = Math.round(keyframe.t * 100) / 100;
+            const current = Math.round(timeRef.current * 100) / 100;
+            const cached = existing.get(t.toFixed(2));
+            if (cached && t !== current) {
+              items.push({ t, data: cached });
+              continue;
+            }
+            // Always sample the frame: the live canvas may not have the playhead
+            // preview applied yet, and grabbing it would bake in the wrong state.
+            const data = await canvas.captureThumbnail(duration ? t / duration : 0, 132);
+            if (cancelled) return;
+            items.push({ t, data });
+          }
+          thumbsKeyRef.current = timingSignature;
+          setThumbs(items);
+        } finally {
+          // Thumbnail capture borrows the shared preview; always return it to the playhead.
+          syncPreview();
         }
-        setThumbs(items);
-        canvas.previewTimeline(progress, playingRef.current);
       })();
     }, 280);
     return () => {
@@ -475,7 +528,7 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
       window.clearTimeout(timer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [signature, ready, open, duration, canvasRef]);
+  }, [signature, timingSignature, ready, open, duration, canvasRef]);
 
   // Keys the selected element when there is one, so manual keyframes stay per-element.
   const commitKeyframe = (at: number) => {
@@ -505,8 +558,11 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
     });
   };
 
-  const applyDuration = (next: number) => {
-    const value = clamp(Math.round(next * 100) / 100, 1, 60);
+  const applyDuration = (next: number): number => {
+    const floor = Math.max(1, minimumTimelineDuration(useEditor.getState().scene));
+    const requested = Math.round(next * 100) / 100;
+    const value = clamp(requested, floor, 60);
+    if (requested < floor) toast(t("timeline.durationTooShort", { seconds: floor }));
     setTime((current) => Math.min(current, value));
     update((s) => {
       const base = s.timeline ?? {
@@ -517,6 +573,7 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
       };
       s.timeline = { ...base, duration: value };
     });
+    return value;
   };
 
   const addKeyframe = () => {
@@ -916,41 +973,25 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
           <Layers className="h-3.5 w-3.5" />
           {t("timeline.stagger")}
         </Btn>
-        <div className="flex shrink-0 items-center gap-1.5">
-          <div className="w-32">
-            <Segmented
-              columns={3}
-              size="sm"
-              value={String(duration) as "3" | "5" | "10"}
-              options={[
-                { value: "3", label: "3s" },
-                { value: "5", label: "5s" },
-                { value: "10", label: "10s" },
-              ]}
-              onChange={(value) => applyDuration(Number(value))}
-            />
-          </div>
-          <div className="relative">
-            <Input
-              key={duration}
-              defaultValue={String(duration)}
-              inputMode="decimal"
-              aria-label={t("timeline.durationSeconds")}
-              className="h-8 w-16 pr-5 text-xs tabular-nums"
-              onBlur={(event) => {
-                const parsed = Number(event.target.value);
-                if (Number.isFinite(parsed) && parsed > 0) applyDuration(parsed);
-                else event.target.value = String(duration);
-              }}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") (event.target as HTMLInputElement).blur();
-              }}
-            />
-            <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[10px] text-muted-foreground">
-              s
-            </span>
-          </div>
-        </div>
+        <Input
+          key={duration}
+          defaultValue={formatTime(duration)}
+          inputMode="decimal"
+          aria-label={t("timeline.durationSeconds")}
+          className="h-8 w-24 shrink-0 px-2 text-xs tabular-nums"
+          onFocus={(event) => event.target.select()}
+          onBlur={(event) => {
+            const parsed = parseDurationInput(event.target.value);
+            if (parsed !== null && parsed > 0) {
+              event.target.value = formatTime(applyDuration(parsed));
+            } else {
+              event.target.value = formatTime(duration);
+            }
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") (event.target as HTMLInputElement).blur();
+          }}
+        />
       </div>
 
       {open ? (

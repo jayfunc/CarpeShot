@@ -387,22 +387,17 @@ export function VideoDialog({
   onClose: () => void;
   onExport: (opts: {
     longEdge: number;
-    duration: number;
     fps: number;
-    preset: "float" | "drift" | "zoom" | "pan" | "rotate" | "slide";
     format: "mp4" | "webm";
     onProgress?: (progress: number) => void;
   }) => Promise<Blob>;
   projectName: string;
 }) {
   const { t } = useI18n();
+  const timelineDuration = useEditor((s) => s.scene.timeline?.duration ?? 5);
   const [size, setSize] = useState<"1920" | "2560">("1920");
-  const [duration, setDuration] = useState<"3" | "4" | "5">("4");
-  const [fps, setFps] = useState<"30" | "60">("30");
+  const [fps, setFps] = useState<"30" | "60">("60");
   const [format, setFormat] = useState<"mp4" | "webm">("mp4");
-  const [preset, setPreset] = useState<"float" | "drift" | "zoom" | "pan" | "rotate" | "slide">(
-    "float",
-  );
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState("");
@@ -414,9 +409,7 @@ export function VideoDialog({
     try {
       const blob = await onExport({
         longEdge: Number(size),
-        duration: Number(duration),
         fps: Number(fps),
-        preset,
         format,
         onProgress: (value) => setProgress(value),
       });
@@ -470,21 +463,6 @@ export function VideoDialog({
         <div className="grid grid-cols-2 gap-3">
           <div>
             <div className="mb-1.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground/70">
-              {t("video.duration")}
-            </div>
-            <Segmented
-              columns={3}
-              value={duration}
-              options={[
-                { value: "3", label: "3s" },
-                { value: "4", label: "4s" },
-                { value: "5", label: "5s" },
-              ]}
-              onChange={setDuration}
-            />
-          </div>
-          <div>
-            <div className="mb-1.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground/70">
               {t("video.format")}
             </div>
             <Segmented
@@ -497,24 +475,16 @@ export function VideoDialog({
               onChange={setFormat}
             />
           </div>
-        </div>
-        <div>
-          <div className="mb-1.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground/70">
-            {t("video.motion")}
+          <div>
+            <div className="mb-1.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground/70">
+              {t("video.duration")}
+            </div>
+            <div className="flex h-9 items-center rounded-lg border border-border/60 bg-muted/40 px-2.5 text-sm tabular-nums text-muted-foreground">
+              {t("video.autoDuration", {
+                seconds: Number(timelineDuration.toFixed(2)),
+              })}
+            </div>
           </div>
-          <Segmented
-            columns={3}
-            value={preset}
-            options={[
-              { value: "float", label: t("video.float") },
-              { value: "drift", label: t("video.drift") },
-              { value: "zoom", label: t("video.zoom") },
-              { value: "pan", label: t("video.pan") },
-              { value: "rotate", label: t("video.rotate") },
-              { value: "slide", label: t("video.slide") },
-            ]}
-            onChange={setPreset}
-          />
         </div>
         {busy ? (
           <Progress value={Math.round(progress * 100)} className="h-1.5" />

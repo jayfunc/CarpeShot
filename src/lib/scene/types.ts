@@ -167,7 +167,7 @@ export interface Shot {
   skewX?: number;
   tilt?: { rx: number; ry: number };
   zoom?: number;
-  video?: { src: string; aspect?: number };
+  video?: { src: string; aspect?: number; duration?: number };
   timing?: ElementTiming;
 }
 

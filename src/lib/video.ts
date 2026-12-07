@@ -45,13 +45,37 @@ export function seekVideo(element: HTMLVideoElement, time: number): Promise<void
 export interface VideoInfo {
   width: number;
   height: number;
+  duration: number;
   poster: string;
+}
+
+/**
+ * Recorded (MediaRecorder) WebM files report an infinite duration until the
+ * element is seeked, so nudge it once to make the real length readable.
+ */
+function resolveDuration(element: HTMLVideoElement): Promise<number> {
+  if (Number.isFinite(element.duration) && element.duration > 0) {
+    return Promise.resolve(element.duration);
+  }
+  return new Promise((resolve) => {
+    const done = () => {
+      element.removeEventListener("durationchange", done);
+      resolve(Number.isFinite(element.duration) ? element.duration : 0);
+    };
+    element.addEventListener("durationchange", done, { once: true });
+    try {
+      element.currentTime = Number.MAX_SAFE_INTEGER;
+    } catch {
+      done();
+    }
+    setTimeout(done, 400);
+  });
 }
 
 export function loadVideoInfo(src: string): Promise<VideoInfo> {
   return new Promise((resolve, reject) => {
     const element = getVideoEl(src);
-    const read = () => {
+    const read = async () => {
       const width = element.videoWidth;
       const height = element.videoHeight;
       if (!width || !height) {
@@ -63,15 +87,17 @@ export function loadVideoInfo(src: string): Promise<VideoInfo> {
       canvas.height = height;
       const context = canvas.getContext("2d");
       if (context) context.drawImage(element, 0, 0, width, height);
-      resolve({ width, height, poster: canvas.toDataURL("image/jpeg", 0.9) });
+      const poster = canvas.toDataURL("image/jpeg", 0.9);
+      const duration = await resolveDuration(element);
+      resolve({ width, height, duration, poster });
     };
     if (element.readyState >= 2) {
-      read();
+      void read().catch(reject);
       return;
     }
     const onLoaded = () => {
       element.removeEventListener("error", onError);
-      read();
+      void read().catch(reject);
     };
     const onError = () => {
       element.removeEventListener("loadeddata", onLoaded);

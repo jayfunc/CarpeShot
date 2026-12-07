@@ -20,7 +20,7 @@ import {
   Stage,
   Transformer,
 } from "react-konva";
-import type { Annotation, Tool } from "@/lib/scene/types";
+import type { AnimSnapshot, Annotation, Tool } from "@/lib/scene/types";
 import { useEditor } from "@/lib/store";
 import { annotationBounds, orderedLayers } from "@/lib/scene/ops";
 import { canvasToBlob, clamp, uid } from "@/lib/utils";
@@ -28,12 +28,9 @@ import { CODE_FONT, codeLayout, resolveTheme } from "@/lib/code";
 import { getVideoEl, seekVideo } from "@/lib/video";
 import { hasTilt, projectQuad, refreshTiltedVideos } from "@/lib/perspective";
 import {
-  applySceneTransform,
   applySnapshotToScene,
-  resetSceneTransform,
   sampleTimelineSnapshot,
   snapshotScene,
-  type CameraValues,
 } from "@/lib/timeline";
 import { backdropOf } from "@/lib/scene/defaults";
 import { applyElementTiming, hasElementTiming } from "@/lib/scene/timing";
@@ -50,23 +47,18 @@ import { AnnotationView } from "./AnnotationView";
 // Only the left button starts node dragging; middle-drag is reserved for tilt and panning.
 Konva.dragButtons = [0];
 
-export type AnimationPreset = "float" | "drift" | "zoom" | "pan" | "rotate" | "slide";
-
 export interface CanvasHandle {
   fit: () => void;
   exportImage: (opts: { mime: string; longEdge?: number; quality?: number }) => Promise<Blob>;
   exportVideo: (opts: {
     longEdge: number;
-    duration: number;
     fps: number;
-    preset: AnimationPreset;
     format: "mp4" | "webm";
     onProgress?: (progress: number) => void;
   }) => Promise<Blob>;
-  previewTimeline: (progress: number, applyTiming?: boolean) => void;
+  previewTimeline: (progress: number) => void;
   stopPreview: () => void;
   captureThumbnail: (progress: number, width: number) => Promise<string>;
-  captureCurrentThumbnail: (width: number) => Promise<string>;
 }
 
 interface ViewState {
@@ -137,6 +129,10 @@ export const CanvasStage = forwardRef<
     const outlineRef = useRef<Konva.Group>(null);
     const tiltOutlineRef = useRef<Konva.Group>(null);
     const zoomOutlineRef = useRef<Konva.Group>(null);
+    const previewRef = useRef<{ snapshot: AnimSnapshot | null; time: number | null }>({
+      snapshot: null,
+      time: null,
+    });
     const tiltDragRef = useRef<{
       pointer: { x: number; y: number };
       baseRx: number;
@@ -740,51 +736,16 @@ export const CanvasStage = forwardRef<
           const offsetX = (outW - a.width * fitScale) / 2;
           const offsetY = (outH - a.height * fitScale) / 2;
 
-          const nodes = stage.find(".shot-group") as unknown as Konva.Group[];
-          const basePositions = nodes.map((node) => ({ x: node.x(), y: node.y() }));
-          const cameraNodes = stage.find(".shot-camera") as unknown as Konva.Group[];
-          const cameraBases = cameraNodes.map((node) => ({
-            x: node.x(),
-            y: node.y(),
-            scaleX: node.scaleX(),
-            scaleY: node.scaleY(),
-            rotation: node.rotation(),
-            offsetX: node.offsetX(),
-            offsetY: node.offsetY(),
-          }));
           const videoElements = useEditor
             .getState()
             .scene.shots.filter((shot) => shot.video?.src)
             .map((shot) => getVideoEl(shot.video!.src));
           videoElements.forEach((element) => element.pause());
-          const backdropGroup = stage.findOne(".backdrop-group") as Konva.Group | null;
-          const backdropBase = backdropGroup
-            ? {
-                x: backdropGroup.x(),
-                y: backdropGroup.y(),
-                scaleX: backdropGroup.scaleX(),
-                scaleY: backdropGroup.scaleY(),
-                rotation: backdropGroup.rotation(),
-                offsetX: backdropGroup.offsetX(),
-                offsetY: backdropGroup.offsetY(),
-              }
-            : null;
           const sceneState = useEditor.getState().scene;
           const timeline = sceneState.timeline;
-          const timelineMode = Boolean(timeline && timeline.keyframes.length >= 2);
-          const timingMode = hasElementTiming(sceneState);
-          const sceneDuration = timeline?.duration ?? opts.duration;
-          const parallax = Boolean(sceneState.backdrop?.parallax);
-
-          // Layers interleave freely, so the camera move is applied to each shot wrapper.
-          const applyCamera = (camera: CameraValues) => {
-            for (const node of cameraNodes) applySceneTransform(node, null, a, camera, false);
-            applySceneTransform(null, backdropGroup, a, camera, parallax);
-          };
-          const resetCamera = () => {
-            for (const node of cameraNodes) resetSceneTransform(node, null);
-            resetSceneTransform(null, backdropGroup);
-          };
+          const duration = timeline?.duration ?? 5;
+          const animated =
+            Boolean(timeline && timeline.keyframes.length) || hasElementTiming(sceneState);
 
           const saved = {
             width: stage.width(),
@@ -827,57 +788,31 @@ export const CanvasStage = forwardRef<
             await output.start();
 
             useEditor.getState().setPreviewSnapshot(null);
-            resetCamera();
             const waitPaint = () =>
               new Promise<void>((resolve) =>
                 requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
               );
-            const total = Math.max(1, Math.round(opts.duration * opts.fps));
+            const total = Math.max(1, Math.round(duration * opts.fps));
             for (let index = 0; index < total; index += 1) {
               const t = index / total;
-              const phase = Math.sin(t * Math.PI * 4);
-              if (timelineMode || timingMode) {
-                resetCamera();
+              if (animated) {
                 const sampled = sampleTimelineSnapshot(
                   timeline,
                   t,
                   snapshotScene(sceneState),
                 );
-                useEditor.getState().setPreviewSnapshot(sampled, t * sceneDuration);
+                useEditor.getState().setPreviewSnapshot(sampled, t * duration);
                 await waitPaint();
               }
-              if (!timelineMode) {
-                if (opts.preset === "float" || opts.preset === "drift") {
-                  nodes.forEach((node, nodeIndex) => {
-                    const base = basePositions[nodeIndex];
-                    if (opts.preset === "drift") {
-                      node.position({
-                        x: base.x + Math.cos(t * Math.PI * 4) * 10,
-                        y: base.y + phase * 12,
-                      });
-                    } else {
-                      node.position({ x: base.x, y: base.y + phase * 14 });
-                    }
-                  });
-                  resetSceneTransform(null, backdropGroup);
-                } else {
-                  const keyframe = { t: 0, zoom: 1, rotation: 0, x: 0, y: 0 };
-                  if (opts.preset === "zoom") keyframe.zoom = 1 + phase * 0.05;
-                  else if (opts.preset === "pan") keyframe.x = phase * 22;
-                  else if (opts.preset === "rotate") keyframe.rotation = phase * 2.6;
-                  else if (opts.preset === "slide") keyframe.y = phase * 26;
-                  applyCamera(keyframe);
-                }
-              }
               for (const element of videoElements) {
-                const duration = Number.isFinite(element.duration) ? element.duration : 0;
-                if (duration > 0.05) {
-                  await seekVideo(element, (t * opts.duration) % duration);
+                const assetDuration = Number.isFinite(element.duration) ? element.duration : 0;
+                if (assetDuration > 0.05) {
+                  await seekVideo(element, (t * duration) % assetDuration);
                 }
               }
               refreshTiltedVideos();
               stage.draw();
-              await videoSource.add(t * opts.duration, 1 / opts.fps);
+              await videoSource.add(t * duration, 1 / opts.fps);
               opts.onProgress?.((index + 1) / total);
             }
             await output.finalize();
@@ -885,24 +820,8 @@ export const CanvasStage = forwardRef<
             if (!target.buffer) throw new Error("Video encoding failed");
             return new Blob([target.buffer], { type: webm ? "video/webm" : "video/mp4" });
           } finally {
-            nodes.forEach((node, index) => node.position(basePositions[index]));
             useEditor.getState().setPreviewSnapshot(null);
             videoElements.forEach((element) => element.play().catch(() => {}));
-            if (cameraNodes.length) {
-              cameraNodes.forEach((node, index) => {
-                const base = cameraBases[index];
-                node.position({ x: base.x, y: base.y });
-                node.scale({ x: base.scaleX, y: base.scaleY });
-                node.rotation(base.rotation);
-                node.offset({ x: base.offsetX, y: base.offsetY });
-              });
-            }
-            if (backdropGroup && backdropBase) {
-              backdropGroup.position({ x: backdropBase.x, y: backdropBase.y });
-              backdropGroup.scale({ x: backdropBase.scaleX, y: backdropBase.scaleY });
-              backdropGroup.rotation(backdropBase.rotation);
-              backdropGroup.offset({ x: backdropBase.offsetX, y: backdropBase.offsetY });
-            }
             stage.size({ width: saved.width, height: saved.height });
             world.scale({ x: saved.scaleX, y: saved.scaleY });
             world.position({ x: saved.x, y: saved.y });
@@ -914,7 +833,7 @@ export const CanvasStage = forwardRef<
             wrap.style.visibility = saved.visibility;
           }
         },
-        previewTimeline: (progress, applyTiming = false) => {
+        previewTimeline: (progress) => {
           const state = useEditor.getState().scene;
           const duration = state.timeline?.duration ?? 5;
           const sampled = sampleTimelineSnapshot(
@@ -922,12 +841,11 @@ export const CanvasStage = forwardRef<
             progress,
             snapshotScene(state),
           );
-          useEditor.getState().setPreviewSnapshot(
-            sampled,
-            applyTiming ? progress * duration : null,
-          );
+          previewRef.current = { snapshot: sampled, time: progress * duration };
+          useEditor.getState().setPreviewSnapshot(sampled, progress * duration);
         },
         stopPreview: () => {
+          previewRef.current = { snapshot: null, time: null };
           useEditor.getState().setPreviewSnapshot(null);
         },
         captureThumbnail: async (progress, width) => {
@@ -945,14 +863,11 @@ export const CanvasStage = forwardRef<
           try {
             return await captureStage(width);
           } finally {
-            useEditor.getState().setPreviewSnapshot(null);
+            // Restore the playhead preview, not the raw scene: thumbnail capture may
+            // outlive a scrub, and clearing would flash every element back.
+            const latest = previewRef.current;
+            useEditor.getState().setPreviewSnapshot(latest.snapshot, latest.time);
           }
-        },
-        captureCurrentThumbnail: async (width) => {
-          await new Promise<void>((resolve) =>
-            requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-          );
-          return captureStage(width);
         },
         };
       },
