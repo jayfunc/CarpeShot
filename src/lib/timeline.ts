@@ -12,7 +12,8 @@ import type {
   ShotAnimValues,
   TimelineKeyframe,
 } from "./scene/types";
-import { DEFAULT_BACKDROP } from "./scene/defaults";
+import { GRADIENT_PRESETS, DEFAULT_BACKDROP } from "./scene/defaults";
+import { MESH_PRESETS } from "@/lib/mesh";
 import { parseHex, toHex } from "./palette";
 
 export const EASING_OPTIONS: Array<{ id: EasingId; label: string }> = [
@@ -77,29 +78,49 @@ export function captureAnnotationValues(annotation: Annotation): AnnotationAnimV
   return values;
 }
 
-/** Gradient/solid colours as RGB channels, so sparse keyframes can carry them. */
+/** Background colours as RGB channels, so sparse keyframes can carry them. */
 function backgroundChannels(background: Background): Partial<BackdropAnimValues> {
-  let from: string;
-  let to: string;
-  if (background.type === "gradient") {
-    from = background.from;
-    to = background.to;
-  } else if (background.type === "solid") {
-    from = background.color;
-    to = background.color;
-  } else {
-    return {};
-  }
-  const [fr, fg, fb] = parseHex(from);
-  const [tr, tg, tb] = parseHex(to);
-  return {
-    bgFromR: fr,
-    bgFromG: fg,
-    bgFromB: fb,
-    bgToR: tr,
-    bgToG: tg,
-    bgToB: tb,
+  const channels: Partial<BackdropAnimValues> = { bgType: background.type };
+  const setFrom = (hex: string) => {
+    const [r, g, b] = parseHex(hex);
+    channels.bgFromR = r;
+    channels.bgFromG = g;
+    channels.bgFromB = b;
   };
+  const setTo = (hex: string) => {
+    const [r, g, b] = parseHex(hex);
+    channels.bgToR = r;
+    channels.bgToG = g;
+    channels.bgToB = b;
+  };
+  if (background.type === "gradient") {
+    setFrom(background.from);
+    setTo(background.to);
+    channels.bgAngle = background.angle;
+  } else if (background.type === "solid") {
+    setFrom(background.color);
+    setTo(background.color);
+  } else if (background.type === "mesh") {
+    const colors =
+      background.colors ??
+      MESH_PRESETS.find((preset) => preset.id === background.preset)?.colors ??
+      MESH_PRESETS[0].colors;
+    const keys = [
+      ["bgMesh1R", "bgMesh1G", "bgMesh1B"],
+      ["bgMesh2R", "bgMesh2G", "bgMesh2B"],
+      ["bgMesh3R", "bgMesh3G", "bgMesh3B"],
+    ] as const;
+    colors.forEach((hex, index) => {
+      const [r, g, b] = parseHex(hex);
+      const [kr, kg, kb] = keys[index];
+      channels[kr] = r;
+      channels[kg] = g;
+      channels[kb] = b;
+    });
+  } else if (background.type === "image") {
+    channels.bgSrc = background.src;
+  }
+  return channels;
 }
 
 export function captureBackdropValues(scene: Scene): BackdropAnimValues {
@@ -296,7 +317,31 @@ const DISCRETE_BACKDROP_DEFAULTS = {
   shadowOverlayId: DEFAULT_BACKDROP.shadowOverlayId,
   shadowOverlayMode: DEFAULT_BACKDROP.shadowOverlayMode,
   parallax: DEFAULT_BACKDROP.parallax,
+  bgType: "gradient" as Background["type"],
+  bgSrc: "",
 };
+
+/** Keyframe-only channels that never belong on the live backdrop settings object. */
+const BACKGROUND_CHANNEL_KEYS = new Set([
+  "bgType",
+  "bgSrc",
+  "bgAngle",
+  "bgFromR",
+  "bgFromG",
+  "bgFromB",
+  "bgToR",
+  "bgToG",
+  "bgToB",
+  "bgMesh1R",
+  "bgMesh1G",
+  "bgMesh1B",
+  "bgMesh2R",
+  "bgMesh2G",
+  "bgMesh2B",
+  "bgMesh3R",
+  "bgMesh3G",
+  "bgMesh3B",
+]);
 
 function sampleDiscreteBackdrop(
   samples: AnimSample<BackdropAnimValues>[],
@@ -462,20 +507,52 @@ function rgb(
     : null;
 }
 
-function applyBackgroundChannels(
-  background: Background,
-  from: [number | undefined, number | undefined, number | undefined],
-  to: [number | undefined, number | undefined, number | undefined],
-): Background {
-  const fromRgb = rgb(from[0], from[1], from[2]);
-  const toRgb = rgb(to[0], to[1], to[2]);
-  if (background.type === "gradient" && fromRgb && toRgb) {
-    return { ...background, from: toHex(fromRgb), to: toHex(toRgb) };
+function meshColorsFromValues(values: BackdropAnimValues): [string, string, string] | null {
+  const first = rgb(values.bgMesh1R, values.bgMesh1G, values.bgMesh1B);
+  const second = rgb(values.bgMesh2R, values.bgMesh2G, values.bgMesh2B);
+  const third = rgb(values.bgMesh3R, values.bgMesh3G, values.bgMesh3B);
+  return first && second && third
+    ? [toHex(first), toHex(second), toHex(third)]
+    : null;
+}
+
+function applyBackgroundChannels(background: Background, values: BackdropAnimValues): Background {
+  const type = values.bgType ?? background.type;
+  const fromRgb = rgb(values.bgFromR, values.bgFromG, values.bgFromB);
+  const toRgb = rgb(values.bgToR, values.bgToG, values.bgToB);
+  const liveGradient = background.type === "gradient" ? background : null;
+  const liveSolid = background.type === "solid" ? background : null;
+  const liveMesh = background.type === "mesh" ? background : null;
+
+  if (type === "gradient") {
+    const fallback = GRADIENT_PRESETS[0];
+    return {
+      type: "gradient",
+      from: fromRgb ? toHex(fromRgb) : (liveGradient?.from ?? fallback.from),
+      to: toRgb ? toHex(toRgb) : (liveGradient?.to ?? fallback.to),
+      angle: values.bgAngle ?? liveGradient?.angle ?? fallback.angle,
+    };
   }
-  if (background.type === "solid" && fromRgb) {
-    return { ...background, color: toHex(fromRgb) };
+  if (type === "solid") {
+    return {
+      type: "solid",
+      color: fromRgb ? toHex(fromRgb) : (liveSolid?.color ?? "#f4f4f5"),
+    };
   }
-  return background;
+  if (type === "mesh") {
+    return {
+      type: "mesh",
+      preset: liveMesh?.preset ?? MESH_PRESETS[0].id,
+      colors: meshColorsFromValues(values) ?? liveMesh?.colors ?? MESH_PRESETS[0].colors,
+    };
+  }
+  if (type === "image") {
+    return {
+      type: "image",
+      src: values.bgSrc || (background.type === "image" ? background.src : ""),
+    };
+  }
+  return { type: "none" };
 }
 
 /** Applies an interpolated snapshot onto a cloned scene for rendering. */
@@ -530,20 +607,17 @@ export function applySnapshotToScene(base: Scene, snapshot: AnimSnapshot): Scene
     const {
       noise,
       artboardRadius,
-      bgFromR,
-      bgFromG,
-      bgFromB,
-      bgToR,
-      bgToG,
-      bgToB,
       patternR,
       patternG,
       patternB,
       overlayR,
       overlayG,
       overlayB,
-      ...backdrop
+      ...rest
     } = snapshot.backdrop;
+    const backdrop = Object.fromEntries(
+      Object.entries(rest).filter(([key]) => !BACKGROUND_CHANNEL_KEYS.has(key)),
+    );
     const patternColor = rgb(patternR, patternG, patternB);
     const overlayColor = rgb(overlayR, overlayG, overlayB);
     next.backdrop = {
@@ -556,8 +630,7 @@ export function applySnapshotToScene(base: Scene, snapshot: AnimSnapshot): Scene
     next.artboard = { ...next.artboard, noise, radius: artboardRadius };
     next.artboard.background = applyBackgroundChannels(
       next.artboard.background,
-      [bgFromR, bgFromG, bgFromB],
-      [bgToR, bgToG, bgToB],
+      snapshot.backdrop,
     );
   }
   return next;

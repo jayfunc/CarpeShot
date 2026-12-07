@@ -114,7 +114,7 @@ const PERCENT_CHANNELS = new Set([
   "zoom", "opacity", "shadowOpacity", "vignette", "saturation",
   "patternOpacity", "overlayOpacity", "shadowOverlayOpacity", "noise",
 ]);
-const ANGLE_CHANNELS = new Set(["rotation", "tiltX", "tiltY"]);
+const ANGLE_CHANNELS = new Set(["rotation", "tiltX", "tiltY", "bgAngle"]);
 const PIXEL_CHANNELS = new Set([
   "x", "y", "radius", "shadowBlur", "shadowOffsetX", "shadowOffsetY",
   "width", "height", "fontSize", "strokeWidth", "blur", "artboardRadius", "patternScale",
@@ -178,6 +178,16 @@ const CHANNEL_LABELS: Record<string, MessageKey> = {
   bgToR: "timeline.ch.bgToR",
   bgToG: "timeline.ch.bgToG",
   bgToB: "timeline.ch.bgToB",
+  bgAngle: "timeline.ch.bgAngle",
+  bgMesh1R: "timeline.ch.bgMesh1R",
+  bgMesh1G: "timeline.ch.bgMesh1G",
+  bgMesh1B: "timeline.ch.bgMesh1B",
+  bgMesh2R: "timeline.ch.bgMesh2R",
+  bgMesh2G: "timeline.ch.bgMesh2G",
+  bgMesh2B: "timeline.ch.bgMesh2B",
+  bgMesh3R: "timeline.ch.bgMesh3R",
+  bgMesh3G: "timeline.ch.bgMesh3G",
+  bgMesh3B: "timeline.ch.bgMesh3B",
   patternR: "timeline.ch.patternR",
   patternG: "timeline.ch.patternG",
   patternB: "timeline.ch.patternB",

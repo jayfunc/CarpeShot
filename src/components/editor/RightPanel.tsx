@@ -823,8 +823,9 @@ export function RightPanel() {
                   </p>
                 </div>
               ) : null}
-              <h3 className="mb-2 text-[11px] font-medium text-muted-foreground">
+              <h3 className="mb-2 flex items-center gap-1 text-[11px] font-medium text-muted-foreground">
                 {t("panel.backgroundType")}
+                <KeyframeHint discrete />
               </h3>
               <Segmented
                 columns={3}
@@ -956,6 +957,7 @@ export function RightPanel() {
                   <div className="mt-3">
                     <SliderRow
                       label={t("panel.angle")}
+                      animatable
                       value={artboard.background.angle}
                       min={0}
                       max={360}
@@ -1096,8 +1098,9 @@ export function RightPanel() {
                         key={index}
                         className="flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground/70"
                       >
-                        <span className="shrink-0">
+                        <span className="flex shrink-0 items-center gap-1">
                           {t("panel.meshColor", { index: index + 1 })}
+                          <KeyframeHint />
                         </span>
                         <ColorField
                           value={color}
@@ -1113,6 +1116,10 @@ export function RightPanel() {
 
               {artboard.background.type === "image" ? (
                 <div className="mt-3 space-y-2">
+                  <h3 className="flex items-center gap-1 text-[11px] font-medium text-muted-foreground">
+                    {t("panel.image")}
+                    <KeyframeHint discrete />
+                  </h3>
                   <div className="flex items-center gap-2">
                     <div
                       className="h-14 w-20 rounded-lg border border-border bg-muted/40 bg-cover bg-center"

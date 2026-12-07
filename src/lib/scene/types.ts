@@ -138,6 +138,19 @@ export interface BackdropAnimValues {
   bgToR?: number;
   bgToG?: number;
   bgToB?: number;
+  /** Background type and image source switch discretely at keyframes. */
+  bgType?: Background["type"];
+  bgSrc?: string;
+  bgAngle?: number;
+  bgMesh1R?: number;
+  bgMesh1G?: number;
+  bgMesh1B?: number;
+  bgMesh2R?: number;
+  bgMesh2G?: number;
+  bgMesh2B?: number;
+  bgMesh3R?: number;
+  bgMesh3G?: number;
+  bgMesh3B?: number;
 }
 
 export interface AnimSnapshot {
