@@ -7,80 +7,11 @@ import { Input } from "@/components/ui/input";
 import { Progress } from "@/components/ui/progress";
 import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { useEditor } from "@/lib/store";
-import { TEMPLATES, applyTemplate, type Template } from "@/lib/scene/templates";
-import { backgroundCss } from "@/lib/scene/defaults";
 import { LAST_PROJECT_KEY, listProjects, removeProject, type StoredProject } from "@/lib/storage";
 import type { SocialPost } from "@/lib/social";
 import { useI18n } from "@/lib/i18n";
-import type { MessageKey } from "@/lib/i18n";
 import { downloadBlob, formatWhen } from "@/lib/utils";
-
-export function TemplatesDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const { t } = useI18n();
-  const update = useEditor((s) => s.update);
-  const [category, setCategory] = useState<"All" | Template["category"]>("All");
-  const categories: Array<"All" | Template["category"]> = ["All", "Screenshot", "Social", "Code", "Device"];
-  const visible = TEMPLATES.filter((template) => category === "All" || template.category === category);
-
-  return (
-    <Modal
-      open={open}
-      onClose={onClose}
-      title={t("templates.title")}
-      subtitle={t("templates.subtitle")}
-      size="xl"
-    >
-      <div className="px-5 pt-4">
-        <ToggleGroup
-          type="single"
-          value={category}
-          onValueChange={(value) => {
-            if (value) setCategory(value as "All" | Template["category"]);
-          }}
-          className="flex flex-wrap gap-1.5"
-        >
-          {categories.map((item) => (
-            <ToggleGroupItem
-              key={item}
-              value={item}
-              className="h-7 rounded-full border-0 bg-muted px-3 text-xs font-medium text-muted-foreground hover:bg-muted data-[state=on]:bg-primary data-[state=on]:text-primary-foreground"
-            >
-              {t(({ All: "templates.all", Screenshot: "templates.screenshot", Social: "templates.social", Code: "templates.code", Device: "templates.device" } as const)[item])}
-            </ToggleGroupItem>
-          ))}
-        </ToggleGroup>
-      </div>
-      <div className="grid grid-cols-3 gap-4 p-5">
-        {visible.map((template) => (
-          <button
-            key={template.id}
-            type="button"
-            className="group text-left"
-            onClick={() => {
-              update((s) => applyTemplate(s, template));
-              onClose();
-            }}
-          >
-            <div
-              className="relative flex h-28 items-center justify-center overflow-hidden rounded-xl border border-border/70 transition-shadow duration-150 ease-out group-hover:shadow-md"
-              style={{ background: backgroundCss(template.background) }}
-            >
-              <div className="h-3/5 w-4/5 rounded-md bg-card/95 shadow-lg ring-1 ring-black/5" />
-            </div>
-            <div className="mt-2 flex items-center justify-between">
-              <span className="text-xs font-medium text-foreground/90">{t(`tpl.${template.id}` as MessageKey)}</span>
-              <span className="text-[10px] uppercase tracking-wide text-muted-foreground/70">
-                {t(({ Screenshot: "templates.screenshot", Social: "templates.social", Code: "templates.code", Device: "templates.device" } as const)[template.category])}
-              </span>
-            </div>
-          </button>
-        ))}
-      </div>
-    </Modal>
-  );
-}
 
 export function ProjectsDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { t } = useI18n();

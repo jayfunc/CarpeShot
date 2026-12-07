@@ -1,6 +1,5 @@
-import type { Background, BackdropSettings, FrameKind, Scene } from "./types";
+import type { BackdropSettings, FrameKind, Scene } from "./types";
 import { addShot } from "./ops";
-import { MESH_PRESETS, meshCss } from "@/lib/mesh";
 
 export const DEFAULT_BACKDROP: BackdropSettings = {
   vignette: 0,
@@ -88,19 +87,6 @@ export default function App() {
     />
   );
 }`;
-
-export function backgroundCss(bg: Background): string {
-  if (bg.type === "solid") return bg.color;
-  if (bg.type === "gradient") return `linear-gradient(${bg.angle}deg, ${bg.from}, ${bg.to})`;
-  if (bg.type === "mesh") {
-    const preset = MESH_PRESETS.find((item) => item.id === bg.preset) ?? MESH_PRESETS[0];
-    return meshCss(preset.id, bg.colors);
-  }
-  if (bg.type === "none") {
-    return "repeating-conic-gradient(#e4e4e7 0% 25%, #ffffff 0% 50%) 50% / 12px 12px";
-  }
-  return "linear-gradient(135deg, #e5e7eb, #f8fafc)";
-}
 
 export function baseScene(): Scene {
   return {

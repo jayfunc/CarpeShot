@@ -10,7 +10,6 @@ import {
   Film,
   FolderOpen,
   Globe,
-  LayoutTemplate,
   MessageSquare,
   Moon,
   Redo2,
@@ -56,7 +55,6 @@ function MenuAction({
 export interface TopBarProps {
   theme: "light" | "dark";
   onToggleTheme: () => void;
-  onTemplates: () => void;
   onProjects: () => void;
   onImportImage: () => void;
   onOpenFile: () => void;
@@ -125,10 +123,6 @@ export function TopBar(props: TopBarProps) {
         >
           {props.theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
         </IconBtn>
-        <Btn variant="ghost" className="h-9" onClick={props.onTemplates}>
-          <LayoutTemplate className="h-4 w-4" />
-          {t("top.templates")}
-        </Btn>
         <Btn variant="ghost" className="h-9" onClick={props.onProjects}>
           <FolderOpen className="h-4 w-4" />
           {t("top.projects")}

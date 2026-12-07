@@ -10,21 +10,20 @@
 
 Drop in a screenshot, add a gradient background, a browser or device frame, annotations and blur redaction, then export PNG up to 6K or a looping MP4. Everything renders locally in the browser; projects are stored in IndexedDB.
 
-Inspired by [PostSpark](https://postspark.app/), implemented independently. All backgrounds, frames and templates are generated in code — no third-party assets are bundled.
+Inspired by [PostSpark](https://postspark.app/), implemented independently. All backgrounds and frames are generated in code — no third-party assets are bundled.
 
 ![CarpeShot editor](docs/editor-en.png)
 
 ## Features
 
 - **Canvas** — import via drag & drop, clipboard paste, file picker or URL capture; multiple screenshots per canvas
-- **Beautify** — gradient, solid, mesh and uploaded image backgrounds, grain, padding, corner radius, layered soft shadows, transparent export; auto palette merged from all visible foreground screenshots (click a swatch for solid, Apply for a harmonious gradient)
+- **Beautify** — gradient, solid, mesh and uploaded image backgrounds, grain, corner radius, layered soft shadows, transparent export; auto palette merged from all visible foreground screenshots (click a swatch for solid, Apply for a harmonious gradient)
 - **Frames** — browser frames, plus **43 device mockups** (iPhone, Android, iPad, MacBook, Dell, iMac, displays, Apple Watch, Apple TV) with color and portrait/landscape options; screen recordings play inside the device screen
 - **Layouts** — one/two/three-device compositions and a responsive laptop + phone layout
 - **Transform** — true 3D perspective tilt (homography) and Z rotation on screenshots and text/sticker annotations; middle-button drag or the panel tilt pad for screenshots, middle-button drag for text and stickers; annotations also rotate
 - **Annotate** — text, rectangles, ellipses, arrows, freehand drawing, emoji stickers, editable code snippet cards with line numbers, diff highlighting and four themes
 - **Social** — turn X / Bluesky post URLs into shareable cards (Bluesky imports avatars, images, quotes and replies)
 - **Redact** — blur / pixelate regions that sample the screenshot underneath (good for emails, tokens, IDs)
-- **Templates** — screenshot, social (X / Bluesky / story / square), code, device showcase and 3D tilt
 - **Backdrop** — vignette, blur/saturation/opacity effects, dot/grid/line/cross patterns, texture shadow overlays (stripes, blinds, leaves…) with overlay/underlay, multiply tint, parallax during motion
 - **Cards** — border presets (sharp/smooth/round), shadow presets (none/spread/hug) with intensity and a 9-direction light source
 - **Typography** — per-text fonts (Inter, Segoe, Georgia, Arial) and per-code fonts (JetBrains Mono, Consolas, Courier, system)
@@ -77,7 +76,7 @@ See [`vscode-extension/README.md`](vscode-extension/README.md). It sends the cur
 ## Architecture
 
 ```
-src/lib/scene/        Scene model, presets, operations, templates, layouts
+src/lib/scene/        Scene model, presets, operations
 src/lib/store.ts      Zustand store with gesture-coalesced undo/redo
 src/lib/devices.ts    43 device specs (screen ratios, colors, notches)
 src/lib/mesh.ts       Procedural mesh-gradient backgrounds (CC0, code-generated)

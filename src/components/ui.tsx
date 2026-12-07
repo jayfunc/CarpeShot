@@ -1,7 +1,7 @@
 "use client";
 
 import { useId, type ButtonHTMLAttributes, type ReactNode } from "react";
-import { Diamond } from "lucide-react";
+import { Diamond, Square } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { Button } from "@/components/ui/button";
 import {
@@ -105,7 +105,11 @@ export function KeyframeHint({ discrete = false }: { discrete?: boolean }) {
           aria-label={hint}
           className="inline-flex shrink-0"
         >
-          <Diamond aria-hidden="true" className="h-2.5 w-2.5 text-primary" />
+          {discrete ? (
+            <Square aria-hidden="true" className="h-2.5 w-2.5 text-primary" />
+          ) : (
+            <Diamond aria-hidden="true" className="h-2.5 w-2.5 text-primary" />
+          )}
         </span>
       </TooltipTrigger>
       <TooltipContent>{hint}</TooltipContent>

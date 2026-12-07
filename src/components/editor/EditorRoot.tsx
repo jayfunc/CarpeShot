@@ -11,7 +11,6 @@ import {
   ProjectsDialog,
   SocialDialog,
   StickerDialog,
-  TemplatesDialog,
   UrlDialog,
   VideoDialog,
 } from "./dialogs";
@@ -46,7 +45,6 @@ export function EditorRoot() {
   const importRef = useRef<HTMLInputElement>(null);
   const sceneFileRef = useRef<HTMLInputElement>(null);
 
-  const [templatesOpen, setTemplatesOpen] = useState(false);
   const [projectsOpen, setProjectsOpen] = useState(false);
   const [urlOpen, setUrlOpen] = useState(false);
   const [socialOpen, setSocialOpen] = useState(false);
@@ -543,7 +541,6 @@ export function EditorRoot() {
       <TopBar
         theme={theme}
         onToggleTheme={() => setTheme((value) => (value === "dark" ? "light" : "dark"))}
-        onTemplates={() => setTemplatesOpen(true)}
         onProjects={() => setProjectsOpen(true)}
         onImportImage={() => importRef.current?.click()}
         onOpenFile={() => sceneFileRef.current?.click()}
@@ -572,7 +569,6 @@ export function EditorRoot() {
         <RightPanel />
       </div>
 
-      <TemplatesDialog open={templatesOpen} onClose={() => setTemplatesOpen(false)} />
       <ProjectsDialog open={projectsOpen} onClose={() => setProjectsOpen(false)} />
       <UrlDialog
         open={urlOpen}
