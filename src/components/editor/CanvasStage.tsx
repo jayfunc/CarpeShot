@@ -12,6 +12,7 @@ import {
 } from "react";
 import {
   Arrow,
+  Circle,
   Ellipse,
   Group,
   Layer,
@@ -142,6 +143,24 @@ export const CanvasStage = forwardRef<
       kind: "shot" | "annotation";
       targetId: string;
     } | null>(null);
+    const tiltHandleRef = useRef<
+      | {
+          mode: "resize";
+          baseW: number;
+          baseH: number;
+          centerX: number;
+          centerY: number;
+          startDist: number;
+        }
+      | {
+          mode: "rotate";
+          baseRotation: number;
+          centerX: number;
+          centerY: number;
+          startAngle: number;
+        }
+      | null
+    >(null);
 
     const [size, setSize] = useState({ width: 0, height: 0 });
     const [view, setView] = useState<ViewState>({ zoom: 1, x: 0, y: 0 });
@@ -215,7 +234,7 @@ export const CanvasStage = forwardRef<
         tr.resizeEnabled(true);
         tr.rotateEnabled(true);
         tr.rotationSnaps([0, 90, 180, 270]);
-        tr.keepRatio(false);
+        tr.keepRatio(true);
         tr.enabledAnchors(["top-left", "top-right", "bottom-left", "bottom-right"]);
         tr.borderStroke(accent);
         tr.borderStrokeWidth(2);
@@ -288,6 +307,93 @@ export const CanvasStage = forwardRef<
       if (!group) return null;
       return group.getRelativePointerPosition();
     }, []);
+
+    const worldPointFromEvent = useCallback((event: PointerEvent): { x: number; y: number } | null => {
+      const stage = stageRef.current;
+      const world = worldRef.current;
+      if (!stage || !world) return null;
+      const rect = stage.container().getBoundingClientRect();
+      const point = { x: event.clientX - rect.left, y: event.clientY - rect.top };
+      return world.getAbsoluteTransform().copy().invert().point(point);
+    }, []);
+
+    const bindTiltHandle = useCallback(() => {
+      const onMove = (event: PointerEvent) => {
+        const drag = tiltHandleRef.current;
+        const pointer = worldPointFromEvent(event);
+        if (!drag || !pointer || !selectedId) return;
+        if (drag.mode === "resize") {
+          const distance = Math.hypot(pointer.x - drag.centerX, pointer.y - drag.centerY);
+          const minRatio = Math.max(24 / drag.baseW, 24 / drag.baseH, 0.05);
+          const ratio = Math.max(minRatio, distance / drag.startDist);
+          update(
+            (s) => {
+              const target = s.shots.find((item) => item.id === selectedId);
+              if (!target) return;
+              target.width = Math.round(drag.baseW * ratio);
+              target.height = Math.round(drag.baseH * ratio);
+              target.x = Math.round(drag.centerX - target.width / 2);
+              target.y = Math.round(drag.centerY - target.height / 2);
+            },
+            { history: false },
+          );
+        } else {
+          const angle = Math.atan2(pointer.y - drag.centerY, pointer.x - drag.centerX);
+          let delta = ((angle - drag.startAngle) * 180) / Math.PI;
+          while (delta > 180) delta -= 360;
+          while (delta < -180) delta += 360;
+          update(
+            (s) => {
+              const target = s.shots.find((item) => item.id === selectedId);
+              if (target) target.rotation = Math.round((drag.baseRotation + delta) * 10) / 10;
+            },
+            { history: false },
+          );
+        }
+      };
+      const onUp = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        tiltHandleRef.current = null;
+        if (wrapRef.current) {
+          wrapRef.current.style.cursor = tool === "select" ? "default" : "crosshair";
+        }
+        endGesture();
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+    }, [endGesture, selectedId, tool, update, worldPointFromEvent]);
+
+    const beginTiltResize = useCallback(
+      (corner: { x: number; y: number }, center: { x: number; y: number }, width: number, height: number) => {
+        beginGesture();
+        tiltHandleRef.current = {
+          mode: "resize",
+          baseW: width,
+          baseH: height,
+          centerX: center.x,
+          centerY: center.y,
+          startDist: Math.max(1, Math.hypot(corner.x - center.x, corner.y - center.y)),
+        };
+        bindTiltHandle();
+      },
+      [beginGesture, bindTiltHandle],
+    );
+
+    const beginTiltRotate = useCallback(
+      (handle: { x: number; y: number }, center: { x: number; y: number }, baseRotation: number) => {
+        beginGesture();
+        tiltHandleRef.current = {
+          mode: "rotate",
+          baseRotation,
+          centerX: center.x,
+          centerY: center.y,
+          startAngle: Math.atan2(handle.y - center.y, handle.x - center.x),
+        };
+        bindTiltHandle();
+      },
+      [beginGesture, bindTiltHandle],
+    );
 
     const commitDraft = useCallback(
       (current: DraftShape) => {
@@ -942,6 +1048,41 @@ export const CanvasStage = forwardRef<
         height,
       };
     })();
+    const tiltHandles =
+      tiltShot && tiltOutline && selectedKind === "shot"
+        ? (() => {
+            const corners = [
+              { x: tiltOutline[0], y: tiltOutline[1] },
+              { x: tiltOutline[2], y: tiltOutline[3] },
+              { x: tiltOutline[4], y: tiltOutline[5] },
+              { x: tiltOutline[6], y: tiltOutline[7] },
+            ];
+            const center = {
+              x: tiltShot.x + tiltShot.width / 2,
+              y: tiltShot.y + tiltShot.height / 2,
+            };
+            const mid = {
+              x: (corners[0].x + corners[1].x) / 2,
+              y: (corners[0].y + corners[1].y) / 2,
+            };
+            const edge = { x: corners[1].x - corners[0].x, y: corners[1].y - corners[0].y };
+            const length = Math.hypot(edge.x, edge.y) || 1;
+            let normal = { x: edge.y / length, y: -edge.x / length };
+            if ((mid.x - center.x) * normal.x + (mid.y - center.y) * normal.y < 0) {
+              normal = { x: -normal.x, y: -normal.y };
+            }
+            const reach = 26 / view.zoom;
+            return {
+              corners,
+              center,
+              rotation: { x: mid.x + normal.x * reach, y: mid.y + normal.y * reach },
+              stem: [mid.x, mid.y, mid.x + normal.x * reach, mid.y + normal.y * reach],
+              width: tiltShot.width,
+              height: tiltShot.height,
+              baseRotation: tiltShot.rotation ?? 0,
+            };
+          })()
+        : null;
 
     const draftPreview = draft
       ? draft.tool === "pen"
@@ -1100,6 +1241,95 @@ export const CanvasStage = forwardRef<
                       dash={[9, 5]}
                       listening={false}
                     />
+                  </Group>
+                ) : null}
+                {tiltHandles ? (
+                  <Group name="tilt-handles">
+                    <Line
+                      points={tiltHandles.stem}
+                      stroke={accent}
+                      strokeWidth={2}
+                      strokeScaleEnabled={false}
+                      listening={false}
+                    />
+                    <Circle
+                      x={tiltHandles.rotation.x}
+                      y={tiltHandles.rotation.y}
+                      radius={5 / view.zoom}
+                      fill="#ffffff"
+                      stroke={accent}
+                      strokeWidth={2}
+                      strokeScaleEnabled={false}
+                      hitStrokeWidth={10 / view.zoom}
+                      onMouseDown={(event) => {
+                        event.cancelBubble = true;
+                        beginTiltRotate(
+                          tiltHandles.rotation,
+                          tiltHandles.center,
+                          tiltHandles.baseRotation,
+                        );
+                      }}
+                      onTouchStart={(event) => {
+                        event.cancelBubble = true;
+                        beginTiltRotate(
+                          tiltHandles.rotation,
+                          tiltHandles.center,
+                          tiltHandles.baseRotation,
+                        );
+                      }}
+                      onMouseEnter={() => {
+                        if (wrapRef.current) wrapRef.current.style.cursor = "grab";
+                      }}
+                      onMouseLeave={() => {
+                        if (wrapRef.current) {
+                          wrapRef.current.style.cursor = tool === "select" ? "default" : "crosshair";
+                        }
+                      }}
+                    />
+                    {tiltHandles.corners.map((corner, index) => (
+                      <Rect
+                        key={index}
+                        x={corner.x - 5 / view.zoom}
+                        y={corner.y - 5 / view.zoom}
+                        width={10 / view.zoom}
+                        height={10 / view.zoom}
+                        cornerRadius={1 / view.zoom}
+                        fill="#ffffff"
+                        stroke={accent}
+                        strokeWidth={2}
+                        strokeScaleEnabled={false}
+                        onMouseDown={(event) => {
+                          event.cancelBubble = true;
+                          beginTiltResize(
+                            corner,
+                            tiltHandles.center,
+                            tiltHandles.width,
+                            tiltHandles.height,
+                          );
+                        }}
+                        onTouchStart={(event) => {
+                          event.cancelBubble = true;
+                          beginTiltResize(
+                            corner,
+                            tiltHandles.center,
+                            tiltHandles.width,
+                            tiltHandles.height,
+                          );
+                        }}
+                        onMouseEnter={() => {
+                          if (wrapRef.current) {
+                            wrapRef.current.style.cursor =
+                              index % 2 === 0 ? "nwse-resize" : "nesw-resize";
+                          }
+                        }}
+                        onMouseLeave={() => {
+                          if (wrapRef.current) {
+                            wrapRef.current.style.cursor =
+                              tool === "select" ? "default" : "crosshair";
+                          }
+                        }}
+                      />
+                    ))}
                   </Group>
                 ) : null}
                 {zoomOutline ? (
