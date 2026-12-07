@@ -6,6 +6,7 @@ import type { MessageKey } from "@/lib/i18n";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import {
   ArrowUpRight,
+  Ban,
   Blend,
   ChevronDown,
   ChevronUp,
@@ -1513,18 +1514,15 @@ export function RightPanel() {
                   <KeyframeHint discrete />
                 </h3>
                 <div className="grid grid-cols-3 gap-1.5">
-                  {SHADOW_OVERLAYS.filter((preset) => preset.id !== "none").map((preset) => {
+                  {SHADOW_OVERLAYS.map((preset) => {
+                    const isNone = preset.id === "none";
                     const active = backdrop.shadowOverlayId === preset.id;
                     return (
                       <button
                         key={preset.id}
                         type="button"
                         aria-pressed={active}
-                        onClick={() =>
-                          updateBackdrop({
-                            shadowOverlayId: active ? "none" : preset.id,
-                          })
-                        }
+                        onClick={() => updateBackdrop({ shadowOverlayId: preset.id })}
                         className={cn(
                           "relative h-14 overflow-hidden rounded-lg border bg-muted transition-[border-color,box-shadow] duration-150",
                           active
@@ -1532,15 +1530,21 @@ export function RightPanel() {
                             : "border-border hover:border-foreground/20",
                         )}
                       >
-                        <span
-                          className="absolute inset-0"
-                          style={{
-                            backgroundImage: `url(${shadowOverlayDataUrl(preset.id)})`,
-                            backgroundSize: "cover",
-                          }}
-                        />
+                        {isNone ? (
+                          <Ban className="absolute left-1/2 top-2.5 h-4 w-4 -translate-x-1/2 text-muted-foreground/50" />
+                        ) : (
+                          <span
+                            className="absolute inset-0"
+                            style={{
+                              backgroundImage: `url(${shadowOverlayDataUrl(preset.id)})`,
+                              backgroundSize: "cover",
+                            }}
+                          />
+                        )}
                         <span className="absolute inset-x-0 bottom-0 bg-card/80 py-0.5 text-[9px] font-medium text-muted-foreground">
-                          {t(`overlay.${preset.id}` as MessageKey)}
+                          {isNone
+                            ? t("common.none")
+                            : t(`overlay.${preset.id}` as MessageKey)}
                         </span>
                       </button>
                     );
