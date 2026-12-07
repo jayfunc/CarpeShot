@@ -32,7 +32,7 @@ import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { useEditor } from "@/lib/store";
-import { Btn, IconBtn, PanelSection, Segmented, SliderRow } from "@/components/ui";
+import { Btn, IconBtn, KeyframeHint, PanelSection, Segmented, SliderRow } from "@/components/ui";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ColorField } from "@/components/ui/color-picker";
 import {
@@ -644,6 +644,9 @@ export function RightPanel() {
                 </div>
               }
             >
+              <p className="mb-3 text-[10px] leading-relaxed text-muted-foreground">
+                {t("panel.backgroundKeyframeHint")}
+              </p>
               {scene.shots.length ? (
                 <div className="mb-5 space-y-2">
                   <div className="flex items-center justify-between gap-2">
@@ -759,8 +762,11 @@ export function RightPanel() {
                     ))}
                   </div>
                   <div className="mt-3 flex items-center gap-2">
-                    <label className="flex flex-1 items-center gap-1.5 text-[11px] text-muted-foreground/70">
-                      {t("panel.from")}
+                    <label className="flex min-w-0 flex-1 items-center gap-1.5 text-[11px] text-muted-foreground/70">
+                      <span className="flex shrink-0 items-center gap-1">
+                        {t("panel.from")}
+                        <KeyframeHint />
+                      </span>
                       <ColorField
                         value={artboard.background.from}
                         onChange={(color) =>
@@ -770,8 +776,11 @@ export function RightPanel() {
                         className="h-7 flex-1"
                       />
                     </label>
-                    <label className="flex flex-1 items-center gap-1.5 text-[11px] text-muted-foreground/70">
-                      {t("panel.to")}
+                    <label className="flex min-w-0 flex-1 items-center gap-1.5 text-[11px] text-muted-foreground/70">
+                      <span className="flex shrink-0 items-center gap-1">
+                        {t("panel.to")}
+                        <KeyframeHint />
+                      </span>
                       <ColorField
                         value={artboard.background.to}
                         onChange={(color) =>
@@ -801,18 +810,24 @@ export function RightPanel() {
               ) : null}
 
               {artboard.background.type === "solid" ? (
-                <div className="mt-3 grid grid-cols-5 gap-1.5">
-                  {SOLID_PRESETS.map((color) => (
-                    <Swatch
-                      key={color}
-                      background={color}
-                      active={
-                        artboard.background.type === "solid" &&
-                        artboard.background.color === color
-                      }
-                      onClick={() => setBackground({ type: "solid", color })}
-                    />
-                  ))}
+                <div className="mt-3 space-y-2">
+                  <h3 className="flex items-center gap-1 text-[11px] font-medium text-muted-foreground">
+                    {t("common.color")}
+                    <KeyframeHint />
+                  </h3>
+                  <div className="grid grid-cols-5 gap-1.5">
+                    {SOLID_PRESETS.map((color) => (
+                      <Swatch
+                        key={color}
+                        background={color}
+                        active={
+                          artboard.background.type === "solid" &&
+                          artboard.background.color === color
+                        }
+                        onClick={() => setBackground({ type: "solid", color })}
+                      />
+                    ))}
+                  </div>
                 </div>
               ) : null}
 

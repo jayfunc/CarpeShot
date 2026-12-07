@@ -93,6 +93,25 @@ export function PanelSection({
   );
 }
 
+export function KeyframeHint() {
+  const { t } = useI18n();
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span
+          tabIndex={0}
+          role="img"
+          aria-label={t("shot.keyframeHint")}
+          className="inline-flex shrink-0"
+        >
+          <Diamond aria-hidden="true" className="h-2.5 w-2.5 text-primary" />
+        </span>
+      </TooltipTrigger>
+      <TooltipContent>{t("shot.keyframeHint")}</TooltipContent>
+    </Tooltip>
+  );
+}
+
 export function SliderRow({
   label,
   value,
@@ -116,22 +135,12 @@ export function SliderRow({
   onGestureStart?: () => void;
   onGestureEnd?: () => void;
 }) {
-  const { t } = useI18n();
   return (
     <div className="block">
       <div className="mb-1 flex items-center justify-between text-xs">
         <span className="flex items-center gap-1 text-muted-foreground">
           {label}
-          {animatable ? (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <span aria-label={t("shot.keyframeHint")}>
-                  <Diamond className="h-2.5 w-2.5 text-primary" />
-                </span>
-              </TooltipTrigger>
-              <TooltipContent>{t("shot.keyframeHint")}</TooltipContent>
-            </Tooltip>
-          ) : null}
+          {animatable ? <KeyframeHint /> : null}
         </span>
         <span className="tabular-nums text-muted-foreground/70">
           {Math.round(value * 100) / 100}

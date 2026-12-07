@@ -67,6 +67,8 @@ const en = {
   "panel.cornerRadius": "Corner radius",
   "panel.background": "Background",
   "panel.backgroundType": "Background type",
+  "panel.backgroundKeyframeHint":
+    "Diamonds mark animatable colors. Background type, gradient angle and image/mesh presets cannot be keyframed.",
   "panel.backdrop": "Backdrop",
   "panel.effects": "Effects",
   "panel.blur": "Blur",
@@ -464,6 +466,8 @@ const zh: Record<MessageKey, string> = {
   "panel.cornerRadius": "圆角",
   "panel.background": "背景",
   "panel.backgroundType": "背景类型",
+  "panel.backgroundKeyframeHint":
+    "带菱形标记的颜色可做关键帧动画；背景类型、渐变角度、图片和网格预设不支持。",
   "panel.backdrop": "背景效果",
   "panel.effects": "效果",
   "panel.blur": "模糊",
