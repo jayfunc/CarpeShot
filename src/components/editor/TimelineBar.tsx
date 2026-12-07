@@ -15,6 +15,7 @@ import {
   ClipboardPaste,
   Copy,
   Film,
+  Frame,
   Layers,
   Pause,
   Play,
@@ -475,7 +476,7 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
 
   const trackLayers = useMemo(() => [...orderedLayers(scene)].reverse(), [scene]);
   const keyframeTracks: Array<TimelineTrack & { label: string }> = [
-    { kind: "backdrop", id: null, label: t("timeline.camera") },
+    { kind: "backdrop", id: null, label: t("timeline.canvas") },
     ...trackLayers.map((layer) => ({
       kind: layer.kind,
       id: layer.id,
@@ -900,7 +901,7 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
 
   const segmentEasing = segment?.start.out?.easing;
   const selectedLayer = trackLayers.find((layer) => layer.id === selectedId && layer.kind === selectedKind);
-  const detailsLabel = selectedLayer ? layerLabel(selectedLayer, t) : t("timeline.camera");
+  const detailsLabel = selectedLayer ? layerLabel(selectedLayer, t) : t("timeline.canvas");
   const channelRows = useMemo(() => {
     const base = snapshotScene(scene);
     if (scene.artboard.background.type === "solid" && base.backdrop) {
@@ -1236,17 +1237,20 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
             </div>
             <div className="max-h-44 overflow-x-clip overflow-y-auto py-0.5">
               <div className={cn(
-                "flex items-center gap-2 border-b border-border/40 px-2 py-1",
-                !selectedKind && "bg-primary/5",
+                "relative flex items-center gap-2 border-b border-border/40 px-2 py-1 transition-colors before:pointer-events-none before:absolute before:inset-y-0 before:left-0 before:w-0.5 before:content-['']",
+                !selectedKind ? "bg-primary/15 before:bg-primary" : "hover:bg-foreground/5",
               )}>
                 <button
                   type="button"
                   aria-pressed={!selectedKind}
                   onClick={() => select(null)}
-                  className="flex w-28 shrink-0 items-center gap-1.5 text-left text-[11px] text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary"
+                  className={cn(
+                    "flex w-28 shrink-0 items-center gap-1.5 text-left text-[11px] focus-visible:outline-2 focus-visible:outline-primary",
+                    !selectedKind ? "font-semibold text-primary" : "text-muted-foreground hover:text-foreground",
+                  )}
                 >
-                  <Film className="h-3 w-3 shrink-0" />
-                  <span className="truncate">{t("timeline.camera")}</span>
+                  <Frame className="h-3 w-3 shrink-0" />
+                  <span className="truncate">{t("timeline.canvas")}</span>
                 </button>
                 <div
                   ref={lanesRef}
@@ -1294,15 +1298,18 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
                   <div
                     key={layer.id}
                     className={cn(
-                      "flex items-center gap-2 border-b border-border/40 px-2 py-1 last:border-b-0",
-                      active && "bg-primary/5",
+                      "relative flex items-center gap-2 border-b border-border/40 px-2 py-1 transition-colors last:border-b-0 before:pointer-events-none before:absolute before:inset-y-0 before:left-0 before:w-0.5 before:content-['']",
+                      active ? "bg-primary/15 before:bg-primary" : "hover:bg-foreground/5",
                     )}
                   >
                     <button
                       type="button"
                       aria-pressed={active}
                       onClick={() => select(layer.id, layer.kind)}
-                      className="flex w-28 shrink-0 items-center gap-1.5 text-left text-[11px] text-muted-foreground hover:text-foreground"
+                      className={cn(
+                        "flex w-28 shrink-0 items-center gap-1.5 text-left text-[11px] focus-visible:outline-2 focus-visible:outline-primary",
+                        active ? "font-semibold text-primary" : "text-muted-foreground hover:text-foreground",
+                      )}
                     >
                       <span
                         className={cn(
