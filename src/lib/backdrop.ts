@@ -93,6 +93,12 @@ export const SHADOW_OVERLAYS: ShadowOverlayPreset[] = [
   { id: "blobs", name: "Blobs" },
   { id: "hatch", name: "Hatch" },
   { id: "bokeh", name: "Bokeh" },
+  { id: "window", name: "Window" },
+  { id: "lattice", name: "Lattice" },
+  { id: "curtain", name: "Curtain" },
+  { id: "ripples", name: "Ripples" },
+  { id: "dunes", name: "Dunes" },
+  { id: "bamboo", name: "Bamboo" },
 ];
 
 export const SHADOW_OVERLAY_TILE = 640;
@@ -121,6 +127,7 @@ export function shadowOverlayCanvas(id: string): HTMLCanvasElement | undefined {
   const ctx = canvas.getContext("2d");
   if (!ctx) return undefined;
   ctx.fillStyle = "rgba(0,0,0,0.9)";
+  ctx.strokeStyle = "rgba(0,0,0,0.9)";
 
   if (id === "stripes") {
     ctx.filter = "blur(16px)";
@@ -191,6 +198,86 @@ export function shadowOverlayCanvas(id: string): HTMLCanvasElement | undefined {
         Math.PI * 2,
       );
       ctx.fill();
+    }
+  } else if (id === "window") {
+    ctx.filter = "blur(14px)";
+    for (const x of [size / 4, (size * 3) / 4]) ctx.fillRect(x - 30, 0, 60, size);
+    for (const y of [size / 4, (size * 3) / 4]) ctx.fillRect(0, y - 30, size, 60);
+  } else if (id === "lattice") {
+    ctx.filter = "blur(8px)";
+    ctx.save();
+    ctx.translate(size / 2, size / 2);
+    ctx.rotate(Math.PI / 4);
+    for (let x = -size; x < size; x += 96) ctx.fillRect(x, -size, 18, size * 2);
+    for (let y = -size; y < size; y += 96) ctx.fillRect(-size, y, size * 2, 18);
+    ctx.restore();
+  } else if (id === "curtain") {
+    ctx.filter = "blur(14px)";
+    ctx.lineWidth = 54;
+    for (let i = 0; i < 8; i += 1) {
+      const baseX = i * (size / 8) + size / 16;
+      ctx.beginPath();
+      for (let y = 0; y <= size; y += 12) {
+        const x = baseX + Math.sin((y / size) * Math.PI * 2 + i) * 24;
+        if (y === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+  } else if (id === "ripples") {
+    ctx.filter = "blur(7px)";
+    ctx.lineWidth = 12;
+    for (const cx of [0, size]) {
+      for (const cy of [0, size]) {
+        for (let radius = 70; radius < size * 0.52; radius += 88) {
+          ctx.beginPath();
+          ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      }
+    }
+  } else if (id === "dunes") {
+    ctx.filter = "blur(12px)";
+    ctx.lineWidth = 48;
+    for (let i = 0; i < 3; i += 1) {
+      const baseY = (i + 0.5) * (size / 3);
+      ctx.beginPath();
+      for (let x = 0; x <= size; x += 12) {
+        const y = baseY + Math.sin((x / size) * Math.PI * 4) * 58;
+        if (x === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+  } else if (id === "bamboo") {
+    const random = seeded(606);
+    const stems = 5;
+    const stemX: number[] = [];
+    ctx.filter = "blur(8px)";
+    for (let i = 0; i < stems; i += 1) {
+      const x = (i + 0.5) * (size / stems) + (random() - 0.5) * 30;
+      stemX.push(x);
+      ctx.fillRect(x - 8, 0, 16, size);
+    }
+    ctx.filter = "blur(10px)";
+    for (const x of stemX) {
+      for (let cluster = 0; cluster < 3; cluster += 1) {
+        const cy = 60 + random() * (size - 140);
+        const dir = random() < 0.5 ? -1 : 1;
+        for (let leaf = 0; leaf < 4; leaf += 1) {
+          ctx.beginPath();
+          ctx.ellipse(
+            x + dir * (16 + leaf * 16),
+            cy + leaf * 9 - 12,
+            26 + random() * 12,
+            7 + random() * 3,
+            dir * (0.5 + leaf * 0.12) + (random() - 0.5) * 0.2,
+            0,
+            Math.PI * 2,
+          );
+          ctx.fill();
+        }
+      }
     }
   }
 
