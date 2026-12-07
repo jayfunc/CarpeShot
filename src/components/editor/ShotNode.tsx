@@ -336,12 +336,16 @@ export function ShotNode({ shot, interactive }: { shot: Shot; interactive: boole
       onTransformEnd={() => {
         const node = groupRef.current;
         if (!node) return;
-        const scaleX = node.scaleX();
-        const scaleY = node.scaleY();
+        const scale = node.scaleX();
         node.scale({ x: 1, y: 1 });
-        const x = Math.round(node.x());
-        const y = Math.round(node.y());
         const rotation = Math.round(node.rotation());
+        // The node scales around its origin while zoom scales around the card
+        // centre; shift the origin so the committed card stays where it was.
+        const rad = (rotation * Math.PI) / 180;
+        const dx = ((scale - 1) * shot.width) / 2;
+        const dy = ((scale - 1) * shot.height) / 2;
+        const x = Math.round(node.x() + Math.cos(rad) * dx - Math.sin(rad) * dy);
+        const y = Math.round(node.y() + Math.sin(rad) * dx + Math.cos(rad) * dy);
         update(
           (s) => {
             const target = s.shots.find((item) => item.id === shot.id);
@@ -349,8 +353,7 @@ export function ShotNode({ shot, interactive }: { shot: Shot; interactive: boole
               target.x = x;
               target.y = y;
               target.rotation = rotation;
-              target.width = Math.max(24, Math.round(target.width * scaleX));
-              target.height = Math.max(24, Math.round(target.height * scaleY));
+              target.zoom = clamp((target.zoom ?? 1) * scale, 0.4, 2);
             }
           },
           { history: false },

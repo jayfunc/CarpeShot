@@ -131,7 +131,6 @@ export const CanvasStage = forwardRef<
     const trRef = useRef<Konva.Transformer>(null);
     const outlineRef = useRef<Konva.Group>(null);
     const tiltOutlineRef = useRef<Konva.Group>(null);
-    const zoomOutlineRef = useRef<Konva.Group>(null);
     const previewRef = useRef<{ snapshot: AnimSnapshot | null; time: number | null }>({
       snapshot: null,
       time: null,
@@ -146,8 +145,7 @@ export const CanvasStage = forwardRef<
     const tiltHandleRef = useRef<
       | {
           mode: "resize";
-          baseW: number;
-          baseH: number;
+          baseZoom: number;
           centerX: number;
           centerY: number;
           startDist: number;
@@ -223,12 +221,7 @@ export const CanvasStage = forwardRef<
         selectedKind === "shot" && selectedId
           ? scene.shots.find((shot) => shot.id === selectedId)
           : undefined;
-      const zoomed = Boolean(selectedShot && Math.abs((selectedShot.zoom ?? 1) - 1) > 0.01);
-      if (
-        selectedKind === "shot" &&
-        selectedId &&
-        !(selectedShot && (hasTilt(selectedShot) || zoomed))
-      ) {
+      if (selectedKind === "shot" && selectedId && !(selectedShot && hasTilt(selectedShot))) {
         const node = stage.findOne("#" + selectedId);
         tr.nodes(node ? [node] : []);
         tr.resizeEnabled(true);
@@ -324,16 +317,11 @@ export const CanvasStage = forwardRef<
         if (!drag || !pointer || !selectedId) return;
         if (drag.mode === "resize") {
           const distance = Math.hypot(pointer.x - drag.centerX, pointer.y - drag.centerY);
-          const minRatio = Math.max(24 / drag.baseW, 24 / drag.baseH, 0.05);
-          const ratio = Math.max(minRatio, distance / drag.startDist);
+          const ratio = distance / drag.startDist;
           update(
             (s) => {
               const target = s.shots.find((item) => item.id === selectedId);
-              if (!target) return;
-              target.width = Math.round(drag.baseW * ratio);
-              target.height = Math.round(drag.baseH * ratio);
-              target.x = Math.round(drag.centerX - target.width / 2);
-              target.y = Math.round(drag.centerY - target.height / 2);
+              if (target) target.zoom = clamp(drag.baseZoom * ratio, 0.4, 2);
             },
             { history: false },
           );
@@ -365,12 +353,11 @@ export const CanvasStage = forwardRef<
     }, [endGesture, selectedId, tool, update, worldPointFromEvent]);
 
     const beginTiltResize = useCallback(
-      (corner: { x: number; y: number }, center: { x: number; y: number }, width: number, height: number) => {
+      (corner: { x: number; y: number }, center: { x: number; y: number }, baseZoom: number) => {
         beginGesture();
         tiltHandleRef.current = {
           mode: "resize",
-          baseW: width,
-          baseH: height,
+          baseZoom,
           centerX: center.x,
           centerY: center.y,
           startDist: Math.max(1, Math.hypot(corner.x - center.x, corner.y - center.y)),
@@ -737,7 +724,6 @@ export const CanvasStage = forwardRef<
             tr: trRef.current?.visible() ?? true,
             outline: outlineRef.current?.visible() ?? true,
             tilt: tiltOutlineRef.current?.visible() ?? true,
-            zoom: zoomOutlineRef.current?.visible() ?? true,
             vis: wrap.style.visibility,
           };
           try {
@@ -745,7 +731,6 @@ export const CanvasStage = forwardRef<
             trRef.current?.visible(false);
             outlineRef.current?.visible(false);
             tiltOutlineRef.current?.visible(false);
-            zoomOutlineRef.current?.visible(false);
             stage.size({
               width: Math.max(2, Math.round(a.width * scale)),
               height: Math.max(2, Math.round(a.height * scale)),
@@ -762,7 +747,6 @@ export const CanvasStage = forwardRef<
             trRef.current?.visible(saved.tr);
             outlineRef.current?.visible(saved.outline);
             tiltOutlineRef.current?.visible(saved.tilt);
-            zoomOutlineRef.current?.visible(saved.zoom);
             wrap.style.visibility = saved.vis;
             stage.draw();
           }
@@ -791,7 +775,6 @@ export const CanvasStage = forwardRef<
             transformer: trRef.current?.visible() ?? true,
             outline: outlineRef.current?.visible() ?? true,
             tiltOutline: tiltOutlineRef.current?.visible() ?? true,
-            zoomOutline: zoomOutlineRef.current?.visible() ?? true,
             visibility: wrap.style.visibility,
           };
           try {
@@ -799,7 +782,6 @@ export const CanvasStage = forwardRef<
             trRef.current?.visible(false);
             outlineRef.current?.visible(false);
             tiltOutlineRef.current?.visible(false);
-            zoomOutlineRef.current?.visible(false);
             stage.size({ width: outW, height: outH });
             world.scale({ x: scale, y: scale });
             world.position({ x: 0, y: 0 });
@@ -820,7 +802,6 @@ export const CanvasStage = forwardRef<
             trRef.current?.visible(saved.transformer);
             outlineRef.current?.visible(saved.outline);
             tiltOutlineRef.current?.visible(saved.tiltOutline);
-            zoomOutlineRef.current?.visible(saved.zoomOutline);
             stage.draw();
             wrap.style.visibility = saved.visibility;
           }
@@ -869,7 +850,6 @@ export const CanvasStage = forwardRef<
             transformer: trRef.current?.visible() ?? true,
             outline: outlineRef.current?.visible() ?? true,
             tiltOutline: tiltOutlineRef.current?.visible() ?? true,
-            zoomOutline: zoomOutlineRef.current?.visible() ?? true,
             visibility: wrap.style.visibility,
           };
 
@@ -878,7 +858,6 @@ export const CanvasStage = forwardRef<
             trRef.current?.visible(false);
             outlineRef.current?.visible(false);
             tiltOutlineRef.current?.visible(false);
-            zoomOutlineRef.current?.visible(false);
             stage.size({ width: outW, height: outH });
             world.scale({ x: fitScale, y: fitScale });
             world.position({ x: offsetX, y: offsetY });
@@ -937,7 +916,6 @@ export const CanvasStage = forwardRef<
             trRef.current?.visible(saved.transformer);
             outlineRef.current?.visible(saved.outline);
             tiltOutlineRef.current?.visible(saved.tiltOutline);
-            zoomOutlineRef.current?.visible(saved.zoomOutline);
             await waitPaint();
             stage.draw();
             wrap.style.visibility = saved.visibility;
@@ -1034,20 +1012,6 @@ export const CanvasStage = forwardRef<
             ]);
           })()
         : annotationTiltOutline;
-    const zoomOutline = (() => {
-      const shot = tiltShot;
-      if (!shot || hasTilt(shot)) return null;
-      const zoom = shot.zoom ?? 1;
-      if (Math.abs(zoom - 1) < 0.01) return null;
-      const width = shot.width * zoom;
-      const height = shot.height * zoom;
-      return {
-        x: shot.x + shot.width / 2 - width / 2,
-        y: shot.y + shot.height / 2 - height / 2,
-        width,
-        height,
-      };
-    })();
     const tiltHandles =
       tiltShot && tiltOutline && selectedKind === "shot"
         ? (() => {
@@ -1077,8 +1041,7 @@ export const CanvasStage = forwardRef<
               center,
               rotation: { x: mid.x + normal.x * reach, y: mid.y + normal.y * reach },
               stem: [mid.x, mid.y, mid.x + normal.x * reach, mid.y + normal.y * reach],
-              width: tiltShot.width,
-              height: tiltShot.height,
+              zoom: tiltShot.zoom ?? 1,
               baseRotation: tiltShot.rotation ?? 0,
             };
           })()
@@ -1300,21 +1263,11 @@ export const CanvasStage = forwardRef<
                         strokeScaleEnabled={false}
                         onMouseDown={(event) => {
                           event.cancelBubble = true;
-                          beginTiltResize(
-                            corner,
-                            tiltHandles.center,
-                            tiltHandles.width,
-                            tiltHandles.height,
-                          );
+                          beginTiltResize(corner, tiltHandles.center, tiltHandles.zoom);
                         }}
                         onTouchStart={(event) => {
                           event.cancelBubble = true;
-                          beginTiltResize(
-                            corner,
-                            tiltHandles.center,
-                            tiltHandles.width,
-                            tiltHandles.height,
-                          );
+                          beginTiltResize(corner, tiltHandles.center, tiltHandles.zoom);
                         }}
                         onMouseEnter={() => {
                           if (wrapRef.current) {
@@ -1330,31 +1283,6 @@ export const CanvasStage = forwardRef<
                         }}
                       />
                     ))}
-                  </Group>
-                ) : null}
-                {zoomOutline ? (
-                  <Group ref={zoomOutlineRef} listening={false}>
-                    <Rect
-                      x={zoomOutline.x - 2.5}
-                      y={zoomOutline.y - 2.5}
-                      width={zoomOutline.width + 5}
-                      height={zoomOutline.height + 5}
-                      cornerRadius={3}
-                      stroke="rgba(255,255,255,0.9)"
-                      strokeWidth={4.5}
-                      listening={false}
-                    />
-                    <Rect
-                      x={zoomOutline.x - 2}
-                      y={zoomOutline.y - 2}
-                      width={zoomOutline.width + 4}
-                      height={zoomOutline.height + 4}
-                      cornerRadius={3}
-                      stroke={accent}
-                      strokeWidth={2.2}
-                      dash={[9, 5]}
-                      listening={false}
-                    />
                   </Group>
                 ) : null}
                 {draft && draft.tool === "pen" ? (
