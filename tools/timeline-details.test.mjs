@@ -16,9 +16,11 @@ const hooks = registerHooks({
     return nextResolve(url?.href ?? specifier, context);
   },
 });
-let getTimelineChannelSegments, sampleTimelineSnapshot, easeValue;
+let getTimelineChannelSegments, sampleTimelineSnapshot, easeValue, findTrackKeyframeAt, removeTrackKeyframeAt;
+let snapshotTracks, snapshotScene, upsertTimelineKeyframe;
 try {
-  ({ getTimelineChannelSegments, sampleTimelineSnapshot, easeValue } =
+  ({ getTimelineChannelSegments, sampleTimelineSnapshot, easeValue, findTrackKeyframeAt, removeTrackKeyframeAt,
+    snapshotTracks, snapshotScene, upsertTimelineKeyframe } =
     await import("../src/lib/timeline.ts"));
 } finally {
   hooks.deregister();
@@ -61,6 +63,107 @@ function freeze(value) {
   }
   return value;
 }
+
+const insertScene = freeze({
+  artboard: { noise: 0.04, radius: 16, background: { type: "solid", color: "#123456" } },
+  shots: ["s", "other"].map((id) => ({
+    id, x: 10, y: 20, radius: 8,
+    shadow: { blur: 4, offsetY: 2, opacity: 0.3 },
+  })),
+  annotations: ["s", "other"].map((id) => ({
+    id, type: "text", x: 30, y: 40, fontSize: 24,
+  })),
+});
+const insertTracks = [
+  { kind: "shot", id: "s" },
+  { kind: "annotation", id: "s" },
+  { kind: "backdrop", id: null },
+];
+
+for (let mask = 0; mask < 8; mask++) {
+  test(`manual snapshot only captures the selected tracks (mask ${mask})`, () => {
+    const tracks = insertTracks.filter((_, index) => mask & (1 << index));
+    const all = snapshotScene(insertScene);
+    const expected = { shots: {} };
+    if (mask & 1) expected.shots.s = all.shots.s;
+    if (mask & 2) expected.annotations = { s: all.annotations.s };
+    if (mask & 4) expected.backdrop = all.backdrop;
+    assert.deepEqual(snapshotTracks(insertScene, tracks), expected);
+  });
+}
+
+test("a missing selected track never falls back to keying the whole scene", () => {
+  assert.deepEqual(snapshotTracks(insertScene, [
+    { kind: "shot", id: "missing" }, { kind: "annotation", id: "missing" },
+  ]), { shots: {} });
+});
+
+test("inserting selected tracks at a shared time preserves unselected tracks and easing", () => {
+  const shared = frame(1, {
+    shots: { s: { x: -10 }, other: { x: 50 } },
+    annotations: { s: { x: -30 }, other: { x: 60 } },
+    backdrop: { blur: 7 },
+  }, { easing: "easeIn", channels: { "shot:other:x": "back" } });
+  const frames = freeze([shotFrame(0, { x: 0 }), shared, shotFrame(2, { x: 100 })]);
+  const before = structuredClone(frames);
+  const patch = snapshotTracks(insertScene, insertTracks.slice(0, 2));
+  const result = upsertTimelineKeyframe(frames, 1, patch);
+  const expected = structuredClone(before);
+  expected[1].state.shots.s = patch.shots.s;
+  expected[1].state.annotations.s = patch.annotations.s;
+  assert.deepEqual(result, expected);
+  assert.deepEqual(frames, before);
+});
+
+for (const kind of ["shot", "annotation", "backdrop"]) {
+  test(`deleting ${kind} at a shared time preserves other tracks and adjacent frames`, () => {
+    const shared = frame(1, {
+      shots: { s: { x: 10 }, other: { x: 20 } },
+      annotations: { s: { opacity: 0 }, other: { x: 30 } },
+      backdrop: { blur: 5 },
+    }, { easing: "easeIn", channels: { "shot:other:x": "back" } });
+    const frames = [shotFrame(0, { x: 0 }), shared, { ...structuredClone(shared), t: 1.08 }];
+    const before = structuredClone(frames);
+    freeze(frames);
+    const id = kind === "backdrop" ? null : "s";
+    assert.strictEqual(findTrackKeyframeAt(frames, 1, kind, id), shared);
+    const result = removeTrackKeyframeAt(frames, 1, kind, id);
+    const expected = structuredClone(before);
+    if (kind === "backdrop") delete expected[1].state.backdrop;
+    else delete expected[1].state[kind === "shot" ? "shots" : "annotations"].s;
+    assert.deepEqual(result, expected);
+    assert.strictEqual(result[0], frames[0]);
+    assert.strictEqual(result[2], frames[2]);
+    assert.equal(findTrackKeyframeAt(result, 1, kind, id), undefined);
+    assert.strictEqual(removeTrackKeyframeAt(result, 1, kind, id), result);
+    assert.deepEqual(frames, before);
+  });
+
+  test(`deleting the final ${kind} entry drops the now-empty frame`, () => {
+    const state = kind === "backdrop" ? { backdrop: { blur: 1 } }
+      : { [kind === "shot" ? "shots" : "annotations"]: { s: { x: 1 } } };
+    const frames = freeze([frame(1, state)]);
+    assert.deepEqual(removeTrackKeyframeAt(frames, 1, kind, kind === "backdrop" ? null : "s"), []);
+  });
+}
+
+test("deletion is a no-op off the playhead tick or on a track without a keyframe", () => {
+  const frames = freeze([shotFrame(1, { x: 10 }), shotFrame(1.08, { x: 20 })]);
+  for (const [time, kind, id] of [
+    [0.99, "shot", "s"], [1.01, "shot", "s"], [1.04, "shot", "s"],
+    [1, "shot", "missing"], [1, "shot", null], [1, "annotation", "s"], [1, "backdrop", null],
+  ]) {
+    assert.equal(findTrackKeyframeAt(frames, time, kind, id), undefined);
+    assert.strictEqual(removeTrackKeyframeAt(frames, time, kind, id), frames);
+  }
+  assert.deepEqual(removeTrackKeyframeAt([], 1, "backdrop", null), []);
+});
+
+test("deletion matches the displayed hundredths grid despite floating-point noise", () => {
+  const frames = freeze([shotFrame(0.3, { x: 10 })]);
+  assert.strictEqual(findTrackKeyframeAt(frames, 0.1 + 0.2, "shot", "s"), frames[0]);
+  assert.deepEqual(removeTrackKeyframeAt(frames, 0.1 + 0.2, "shot", "s"), []);
+});
 
 test("sparse interleaved layers/properties keep their own intervals and starting easing", () => {
   const tl = timeline([

@@ -30,18 +30,18 @@ import { useI18n } from "@/lib/i18n";
 import type { MessageKey } from "@/lib/i18n";
 import {
   EASING_OPTIONS,
-  captureAnnotationValues,
-  captureShotValues,
   diffSnapshot,
   easeValue,
+  findTrackKeyframeAt,
   getTimelineChannelSegments,
   keyframeHasElement,
   minimumTimelineDuration,
   moveTimelineKeyframe,
-  removeElementFromKeyframeAt,
-  removeTimelineKeyframeAt,
+  removeTrackKeyframeAt,
   snapshotScene,
+  snapshotTracks,
   upsertTimelineKeyframe,
+  type TimelineTrack,
 } from "@/lib/timeline";
 import {
   applyStaggerTiming,
@@ -50,7 +50,6 @@ import {
 import { orderedLayers } from "@/lib/scene/ops";
 import { layerLabel } from "@/lib/scene/labels";
 import type {
-  AnimSnapshot,
   EasingId,
   ElementTiming,
   KeyframeEasing,
@@ -223,10 +222,15 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
   const [autoKey, setAutoKey] = useState(true);
   const [thumbs, setThumbs] = useState<Array<{ t: number; data: string }>>([]);
   const [laneWidth, setLaneWidth] = useState(0);
-  const [pendingOverwrite, setPendingOverwrite] = useState<{
+  const [pendingInsert, setPendingInsert] = useState<{
     time: number;
-    source: "current" | "clipboard";
+    tracks: TimelineTrack[];
   } | null>(null);
+  const [pendingOverwrite, setPendingOverwrite] = useState<
+    | { time: number; source: "current"; tracks: TimelineTrack[] }
+    | { time: number; source: "clipboard" }
+    | null
+  >(null);
   const [hasCopiedKeyframe, setHasCopiedKeyframe] = useState(false);
   const [ready, setReady] = useState(false);
   const [keyDragPreview, setKeyDragPreview] = useState<{ from: number; to: number } | null>(null);
@@ -386,9 +390,15 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
     };
   };
 
-  const startKeyDrag = (event: ReactPointerEvent<HTMLButtonElement>, from: number) => {
+  const startKeyDrag = (
+    event: ReactPointerEvent<HTMLButtonElement>,
+    from: number,
+    id: string | null = null,
+    kind: "shot" | "annotation" | null = null,
+  ) => {
     event.stopPropagation();
     event.preventDefault();
+    select(id, kind);
     suppressClickRef.current = false;
     keyDragRef.current = { from, startX: event.clientX, moved: false, to: from, snapped: false };
   };
@@ -464,6 +474,14 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
   }, [duration, endGesture, patchTiming, timeAtClientX, update]);
 
   const trackLayers = useMemo(() => [...orderedLayers(scene)].reverse(), [scene]);
+  const keyframeTracks: Array<TimelineTrack & { label: string }> = [
+    { kind: "backdrop", id: null, label: t("timeline.camera") },
+    ...trackLayers.map((layer) => ({
+      kind: layer.kind,
+      id: layer.id,
+      label: layerLabel(layer, t),
+    })),
+  ];
   const laneSpan = duration > 0 ? duration : 1;
 
   // The preview strip reuses the lane's pixel geometry, so track its width.
@@ -622,20 +640,8 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [signature, timingSignature, ready, open, duration, canvasRef]);
 
-  // Keys the selected element when there is one, so manual keyframes stay per-element.
-  const commitKeyframe = (at: number) => {
-    const { scene, selectedId: id, selectedKind: kind } = useEditor.getState();
-    const shot = kind === "shot" && id ? scene.shots.find((item) => item.id === id) : undefined;
-    const annotation =
-      kind === "annotation" && id ? scene.annotations.find((item) => item.id === id) : undefined;
-    let state: AnimSnapshot;
-    if (shot) {
-      state = { shots: { [shot.id]: captureShotValues(shot) } };
-    } else if (annotation) {
-      state = { shots: {}, annotations: { [annotation.id]: captureAnnotationValues(annotation) } };
-    } else {
-      state = snapshotScene(scene);
-    }
+  const commitKeyframe = (at: number, tracks: TimelineTrack[]) => {
+    const state = snapshotTracks(useEditor.getState().scene, tracks);
     update((s) => {
       const base = s.timeline ?? {
         duration: 5,
@@ -668,22 +674,37 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
     return value;
   };
 
-  const addKeyframe = () => {
-    const at = Math.round(time * 100) / 100;
-    const frame = (timeline?.keyframes ?? []).find(
+  const insertKeyframe = (at: number, tracks: TimelineTrack[]) => {
+    if (!tracks.length) return;
+    const frame = (useEditor.getState().scene.timeline?.keyframes ?? []).find(
       (keyframe) => Math.abs(keyframe.t - at) <= 0.06,
     );
-    const { selectedId: id, selectedKind: kind } = useEditor.getState();
-    const replaces = frame
-      ? id && kind
-        ? keyframeHasElement(frame, kind, id)
-        : true
-      : false;
+    const replaces = frame && tracks.some((track) =>
+      track.kind === "backdrop"
+        ? Boolean(frame.state.backdrop)
+        : keyframeHasElement(frame, track.kind, track.id),
+    );
     if (replaces) {
-      setPendingOverwrite({ time: at, source: "current" });
+      setPendingOverwrite({ time: at, source: "current", tracks });
       return;
     }
-    commitKeyframe(at);
+    commitKeyframe(at, tracks);
+  };
+
+  const addKeyframe = () => {
+    const at = roundTime(timeRef.current);
+    setPlaying(false);
+    if (keyframeTracks.length > 1) {
+      const { selectedId: id, selectedKind: kind } = useEditor.getState();
+      setPendingInsert({
+        time: at,
+        tracks: keyframeTracks.filter((track) =>
+          track.kind === (kind ?? "backdrop") && track.id === id,
+        ),
+      });
+      return;
+    }
+    insertKeyframe(at, keyframeTracks);
   };
 
   const copyKeyframe = (): boolean => {
@@ -733,10 +754,9 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
     const { selectedId: id, selectedKind: kind } = useEditor.getState();
     update((s) => {
       if (!s.timeline) return;
-      s.timeline.keyframes =
-        id && kind
-          ? removeElementFromKeyframeAt(s.timeline.keyframes, time, kind, id)
-          : removeTimelineKeyframeAt(s.timeline.keyframes, time);
+      s.timeline.keyframes = removeTrackKeyframeAt(
+        s.timeline.keyframes, timeRef.current, kind ?? "backdrop", id,
+      );
     });
   };
 
@@ -763,14 +783,7 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
     const canDeleteAtPlayhead = () => {
       const { scene, selectedId: id, selectedKind: kind } = useEditor.getState();
       const frames = scene.timeline?.keyframes ?? [];
-      const at = timeRef.current;
-      if (id && kind) {
-        return frames.some(
-          (keyframe) =>
-            Math.abs(keyframe.t - at) < 0.12 && keyframeHasElement(keyframe, kind, id),
-        );
-      }
-      return frames.some((keyframe) => Math.abs(keyframe.t - at) < 0.12);
+      return Boolean(findTrackKeyframeAt(frames, timeRef.current, kind ?? "backdrop", id));
     };
 
     const onKeyDown = (event: KeyboardEvent) => {
@@ -864,16 +877,8 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
   };
 
   const nearKeyframe = keyframes.some((keyframe) => Math.abs(keyframe.t - time) < 0.12);
-  const selectedKeyedAtPlayhead = Boolean(
-    selectedId &&
-      selectedKind &&
-      keyframes.some(
-        (keyframe) =>
-          Math.abs(keyframe.t - time) < 0.12 &&
-          keyframeHasElement(keyframe, selectedKind, selectedId),
-      ),
-  );
-  const canDeleteKeyframe = selectedKind ? selectedKeyedAtPlayhead : nearKeyframe;
+  const selectedKeyframe = findTrackKeyframeAt(keyframes, time, selectedKind ?? "backdrop", selectedId);
+  const canDeleteKeyframe = Boolean(selectedKeyframe);
 
   const sortedKeyframes = useMemo(
     () => [...keyframes].sort((a, b) => a.t - b.t),
@@ -935,11 +940,10 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
     });
   };
 
-  const showKeyframeDetails = (at: number, id: string | null = null, kind: "shot" | "annotation" | null = null) => {
+  const selectKeyframe = (at: number, id: string | null = null, kind: "shot" | "annotation" | null = null) => {
     select(id, kind);
     setTime(at);
     setPlaying(false);
-    setDetailsOpen(true);
   };
 
   return (
@@ -1231,9 +1235,13 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
               </span>
             </div>
             <div className="max-h-44 overflow-x-clip overflow-y-auto py-0.5">
-              <div className="flex items-center gap-2 border-b border-border/40 px-2 py-1">
+              <div className={cn(
+                "flex items-center gap-2 border-b border-border/40 px-2 py-1",
+                !selectedKind && "bg-primary/5",
+              )}>
                 <button
                   type="button"
+                  aria-pressed={!selectedKind}
                   onClick={() => select(null)}
                   className="flex w-28 shrink-0 items-center gap-1.5 text-left text-[11px] text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary"
                 >
@@ -1244,6 +1252,7 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
                   ref={lanesRef}
                   className="relative h-5 min-w-0 flex-1 cursor-pointer touch-none select-none rounded bg-muted/50"
                   onPointerDown={(event) => {
+                    select(null);
                     scrubRef.current = true;
                     setTime(roundTime(timeAtClientX(event.clientX)));
                   }}
@@ -1254,16 +1263,17 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
                       <button
                         key={keyframe.t}
                         type="button"
-                        aria-label={t("timeline.keyframeDetailsAt", { time: formatTime(keyframe.t) })}
+                        aria-label={t("timeline.selectKeyframeAt", { time: formatTime(keyframe.t) })}
+                        aria-pressed={!selectedKind && selectedKeyframe?.t === keyframe.t}
                         onPointerDown={(event) => startKeyDrag(event, keyframe.t)}
                         onClick={() => {
                           if (suppressClickRef.current) {
                             suppressClickRef.current = false;
                             return;
                           }
-                          showKeyframeDetails(keyframe.t);
+                          selectKeyframe(keyframe.t);
                         }}
-                        className="absolute top-1/2 h-2 w-2 -translate-x-1/2 -translate-y-1/2 rotate-45 cursor-ew-resize rounded-[1px] bg-primary after:absolute after:-inset-1.5 after:content-[''] hover:scale-125 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                        className="absolute top-1/2 h-2 w-2 -translate-x-1/2 -translate-y-1/2 rotate-45 cursor-ew-resize rounded-[1px] bg-muted-foreground/60 after:absolute after:-inset-1.5 after:content-[''] hover:scale-125 hover:bg-primary/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary aria-pressed:z-20 aria-pressed:scale-125 aria-pressed:bg-primary aria-pressed:ring-2 aria-pressed:ring-primary/40 aria-pressed:ring-offset-1 aria-pressed:ring-offset-background"
                         style={{ left: `${(keyPos(keyframe.t) / laneSpan) * 100}%` }}
                       />
                     ))}
@@ -1279,7 +1289,7 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
                 const startPoint = clamp(timing?.in ?? 0, 0, duration);
                 const endPoint = clamp(timing?.out ?? duration, startPoint, duration);
                 const dots = elementKeyTimes(sortedKeyframes, layer.kind, layer.id);
-                const active = selectedId === layer.id;
+                const active = selectedId === layer.id && selectedKind === layer.kind;
                 return (
                   <div
                     key={layer.id}
@@ -1290,6 +1300,7 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
                   >
                     <button
                       type="button"
+                      aria-pressed={active}
                       onClick={() => select(layer.id, layer.kind)}
                       className="flex w-28 shrink-0 items-center gap-1.5 text-left text-[11px] text-muted-foreground hover:text-foreground"
                     >
@@ -1304,6 +1315,7 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
                     <div
                       className="relative h-5 min-w-0 flex-1 cursor-pointer touch-none select-none rounded bg-muted/50"
                       onPointerDown={(event) => {
+                        select(layer.id, layer.kind);
                         scrubRef.current = true;
                         setTime(roundTime(timeAtClientX(event.clientX)));
                       }}
@@ -1354,16 +1366,17 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
                         <button
                           key={dot}
                           type="button"
-                          aria-label={t("timeline.keyframeDetailsAt", { time: formatTime(dot) })}
-                          onPointerDown={(event) => startKeyDrag(event, dot)}
+                          aria-label={t("timeline.selectKeyframeAt", { time: formatTime(dot) })}
+                          aria-pressed={active && selectedKeyframe?.t === dot}
+                          onPointerDown={(event) => startKeyDrag(event, dot, layer.id, layer.kind)}
                           onClick={() => {
                             if (suppressClickRef.current) {
                               suppressClickRef.current = false;
                               return;
                             }
-                            showKeyframeDetails(dot, layer.id, layer.kind);
+                            selectKeyframe(dot, layer.id, layer.kind);
                           }}
-                          className="absolute top-1/2 h-2 w-2 -translate-x-1/2 -translate-y-1/2 rotate-45 cursor-ew-resize rounded-[1px] bg-primary after:absolute after:-inset-1.5 after:content-[''] hover:scale-125 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                          className="absolute top-1/2 h-2 w-2 -translate-x-1/2 -translate-y-1/2 rotate-45 cursor-ew-resize rounded-[1px] bg-muted-foreground/60 after:absolute after:-inset-1.5 after:content-[''] hover:scale-125 hover:bg-primary/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary aria-pressed:z-20 aria-pressed:scale-125 aria-pressed:bg-primary aria-pressed:ring-2 aria-pressed:ring-primary/40 aria-pressed:ring-offset-1 aria-pressed:ring-offset-background"
                           style={{ left: `${(keyPos(dot) / laneSpan) * 100}%` }}
                         />
                       ))}
@@ -1419,6 +1432,61 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
         </div>
        ) : null}
       <Modal
+        open={pendingInsert !== null}
+        onClose={() => setPendingInsert(null)}
+        title={t("timeline.insertKeyframe")}
+        subtitle={pendingInsert ? t("timeline.chooseTracksHint", { time: formatTime(pendingInsert.time) }) : undefined}
+      >
+        <div className="max-h-64 space-y-1 overflow-y-auto px-5 py-4">
+          {keyframeTracks.map((track) => {
+            const checked = pendingInsert?.tracks.some(
+              (item) => item.kind === track.kind && item.id === track.id,
+            ) ?? false;
+            return (
+              <label
+                key={`${track.kind}:${track.id}`}
+                className={cn(
+                  "flex cursor-pointer items-center gap-3 rounded-md border px-3 py-2 text-sm hover:bg-muted/60",
+                  checked ? "border-primary/40 bg-primary/5" : "border-transparent",
+                )}
+              >
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  onChange={(event) => {
+                    const nextChecked = event.target.checked;
+                    setPendingInsert((pending) => pending && ({
+                      ...pending,
+                      tracks: nextChecked
+                        ? [...pending.tracks, track]
+                        : pending.tracks.filter((item) => item.kind !== track.kind || item.id !== track.id),
+                    }));
+                  }}
+                  className="h-4 w-4 shrink-0 accent-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                />
+                <span className="min-w-0 truncate" title={track.label}>{track.label}</span>
+              </label>
+            );
+          })}
+        </div>
+        <div className="flex justify-end gap-2 border-t border-border/60 px-5 py-4">
+          <Btn variant="outline" onClick={() => setPendingInsert(null)}>
+            {t("common.cancel")}
+          </Btn>
+          <Btn
+            variant="primary"
+            disabled={!pendingInsert?.tracks.length}
+            onClick={() => {
+              if (!pendingInsert) return;
+              insertKeyframe(pendingInsert.time, pendingInsert.tracks);
+              setPendingInsert(null);
+            }}
+          >
+            {t("timeline.insertKeyframe")}
+          </Btn>
+        </div>
+      </Modal>
+      <Modal
         open={pendingOverwrite !== null}
         onClose={() => setPendingOverwrite(null)}
         title={t("timeline.replaceTitle")}
@@ -1428,7 +1496,14 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
                 pendingOverwrite.source === "clipboard"
                   ? "timeline.pasteReplaceHint"
                   : "timeline.replaceHint",
-                { time: formatTime(pendingOverwrite.time) },
+                {
+                  time: formatTime(pendingOverwrite.time),
+                  tracks: pendingOverwrite.source === "current"
+                    ? keyframeTracks.filter((track) => pendingOverwrite.tracks.some(
+                        (item) => item.kind === track.kind && item.id === track.id,
+                      )).map((track) => track.label).join(", ")
+                    : "",
+                },
               )
             : undefined
         }
@@ -1444,7 +1519,7 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
               if (pendingOverwrite.source === "clipboard") {
                 commitPaste(pendingOverwrite.time);
               } else {
-                commitKeyframe(pendingOverwrite.time);
+                commitKeyframe(pendingOverwrite.time, pendingOverwrite.tracks);
               }
               setPendingOverwrite(null);
             }}

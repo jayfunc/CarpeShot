@@ -118,6 +118,29 @@ export function captureBackdropValues(scene: Scene): BackdropAnimValues {
   };
 }
 
+export type TimelineTrack =
+  | { kind: "shot" | "annotation"; id: string }
+  | { kind: "backdrop"; id: null };
+
+export function snapshotTracks(scene: Scene, tracks: TimelineTrack[]): AnimSnapshot {
+  const state: AnimSnapshot = { shots: {} };
+  for (const track of tracks) {
+    if (track.kind === "backdrop") {
+      state.backdrop = captureBackdropValues(scene);
+    } else if (track.kind === "shot") {
+      const shot = scene.shots.find((item) => item.id === track.id);
+      if (shot) state.shots[shot.id] = captureShotValues(shot);
+    } else {
+      const annotation = scene.annotations.find((item) => item.id === track.id);
+      if (annotation) {
+        state.annotations ??= {};
+        state.annotations[annotation.id] = captureAnnotationValues(annotation);
+      }
+    }
+  }
+  return state;
+}
+
 export function snapshotScene(scene: Scene): AnimSnapshot {
   const shots: Record<string, ShotAnimValues> = {};
   for (const shot of scene.shots) shots[shot.id] = captureShotValues(shot);
@@ -571,33 +594,46 @@ export function upsertTimelineKeyframe(
   return [...rest, next].sort((a, b) => a.t - b.t);
 }
 
-/** Removes one element's entry at a time, keeping the frame when other entries remain. */
-export function removeElementFromKeyframeAt(
+export function findTrackKeyframeAt(
   keyframes: TimelineKeyframe[],
   t: number,
-  kind: "shot" | "annotation",
-  id: string,
+  kind: "shot" | "annotation" | "backdrop",
+  id: string | null,
+): TimelineKeyframe | undefined {
+  return keyframes.find(
+    (keyframe) =>
+      Math.round(keyframe.t * 100) === Math.round(t * 100) &&
+      (kind === "backdrop"
+        ? Boolean(keyframe.state.backdrop)
+        : id !== null && keyframeHasElement(keyframe, kind, id)),
+  );
+}
+
+export function removeTrackKeyframeAt(
+  keyframes: TimelineKeyframe[],
+  t: number,
+  kind: "shot" | "annotation" | "backdrop",
+  id: string | null,
 ): TimelineKeyframe[] {
-  const output: TimelineKeyframe[] = [];
-  for (const keyframe of keyframes) {
-    if (Math.abs(keyframe.t - t) > 0.12) {
-      output.push(keyframe);
-      continue;
-    }
-    const shots = { ...keyframe.state.shots };
-    const annotations = { ...(keyframe.state.annotations ?? {}) };
-    if (kind === "shot") delete shots[id];
-    else delete annotations[id];
-    const empty =
-      !Object.keys(shots).length &&
-      !Object.keys(annotations).length &&
-      !keyframe.state.backdrop;
-    if (empty) continue;
-    const state: AnimSnapshot = { shots, annotations };
-    if (keyframe.state.backdrop) state.backdrop = keyframe.state.backdrop;
-    output.push({ ...keyframe, state });
+  const target = findTrackKeyframeAt(keyframes, t, kind, id);
+  if (!target) return keyframes;
+  const state = { ...target.state };
+  if (kind === "backdrop") {
+    delete state.backdrop;
+  } else if (kind === "shot" && id !== null) {
+    state.shots = { ...state.shots };
+    delete state.shots[id];
+  } else if (kind === "annotation" && id !== null) {
+    state.annotations = { ...state.annotations };
+    delete state.annotations[id];
   }
-  return output;
+  const empty =
+    !Object.keys(state.shots).length &&
+    !Object.keys(state.annotations ?? {}).length &&
+    !state.backdrop;
+  return keyframes.flatMap((keyframe) =>
+    keyframe !== target ? [keyframe] : empty ? [] : [{ ...keyframe, state }],
+  );
 }
 
 /** Moves a whole keyframe, merging into an existing frame when the target overlaps it. */
@@ -612,13 +648,6 @@ export function moveTimelineKeyframe(
   if (Math.abs(moved.t - rounded) <= 0.06) return keyframes;
   const rest = keyframes.filter((item) => item !== moved);
   return upsertTimelineKeyframe(rest, rounded, moved.state, moved.out);
-}
-
-export function removeTimelineKeyframeAt(
-  keyframes: TimelineKeyframe[],
-  t: number,
-): TimelineKeyframe[] {
-  return keyframes.filter((item) => Math.abs(item.t - t) > 0.12);
 }
 
 interface LegacyShotKeyframe {
