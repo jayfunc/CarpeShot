@@ -16,6 +16,25 @@ export const MESH_PRESETS: MeshPreset[] = [
 ];
 
 const cache = new Map<string, string>();
+const CACHE_LIMIT = 12;
+
+function readCache(key: string): string | undefined {
+  const cached = cache.get(key);
+  if (cached) {
+    cache.delete(key);
+    cache.set(key, cached);
+  }
+  return cached;
+}
+
+function writeCache(key: string, url: string) {
+  cache.set(key, url);
+  while (cache.size > CACHE_LIMIT) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+}
 
 function hash(input: string): number {
   let value = 2166136261;
@@ -37,10 +56,12 @@ function mulberry32(seed: number): () => number {
   };
 }
 
-export function meshDataUrl(id: string): string {
-  const cached = cache.get(id);
-  if (cached) return cached;
+export function meshDataUrl(id: string, colors?: [string, string, string]): string {
   const preset = MESH_PRESETS.find((item) => item.id === id) ?? MESH_PRESETS[0];
+  const palette = colors ?? preset.colors;
+  const cacheKey = `${id}|${palette.join(",")}`;
+  const cached = readCache(cacheKey);
+  if (cached) return cached;
   const width = 1600;
   const height = 1000;
 
@@ -51,8 +72,8 @@ export function meshDataUrl(id: string): string {
   if (!ctx) return "";
 
   const base = ctx.createLinearGradient(0, 0, width, height);
-  base.addColorStop(0, preset.colors[0]);
-  base.addColorStop(1, preset.colors[2]);
+  base.addColorStop(0, palette[0]);
+  base.addColorStop(1, palette[2]);
   ctx.fillStyle = base;
   ctx.fillRect(0, 0, width, height);
 
@@ -63,7 +84,7 @@ export function meshDataUrl(id: string): string {
   if (blobCtx) {
     const random = mulberry32(hash(id));
     for (let i = 0; i < 6; i += 1) {
-      const color = preset.colors[i % preset.colors.length];
+      const color = palette[i % palette.length];
       const cx = random() * width;
       const cy = random() * height;
       const radius = 320 + random() * 480;
@@ -88,16 +109,17 @@ export function meshDataUrl(id: string): string {
   ctx.fillRect(0, 0, width, height);
 
   const url = canvas.toDataURL("image/png");
-  cache.set(id, url);
+  writeCache(cacheKey, url);
   return url;
 }
 
-export function meshCss(id: string): string {
+export function meshCss(id: string, colors?: [string, string, string]): string {
   const preset = MESH_PRESETS.find((item) => item.id === id) ?? MESH_PRESETS[0];
+  const palette = colors ?? preset.colors;
   return [
-    `radial-gradient(at 20% 20%, ${preset.colors[0]}, transparent 60%)`,
-    `radial-gradient(at 80% 25%, ${preset.colors[1]}, transparent 65%)`,
-    `radial-gradient(at 50% 85%, ${preset.colors[2]}, transparent 70%)`,
-    preset.colors[0],
+    `radial-gradient(at 20% 20%, ${palette[0]}, transparent 60%)`,
+    `radial-gradient(at 80% 25%, ${palette[1]}, transparent 65%)`,
+    `radial-gradient(at 50% 85%, ${palette[2]}, transparent 70%)`,
+    palette[0],
   ].join(", ");
 }

@@ -48,7 +48,10 @@ export function ArtboardBackground({
 }) {
   const background = artboard.background;
   const meshSrc = useMemo(
-    () => (background.type === "mesh" ? meshDataUrl(background.preset) : undefined),
+    () =>
+      background.type === "mesh"
+        ? meshDataUrl(background.preset, background.colors)
+        : undefined,
     [background],
   );
   const bgImage = useImage(

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useI18n } from "@/lib/i18n";
 import type { MessageKey } from "@/lib/i18n";
 import type { PointerEvent as ReactPointerEvent } from "react";
@@ -20,12 +20,14 @@ import {
   MessageSquare,
   Pencil,
   Pipette,
+  Plus,
   SlidersHorizontal,
   Sparkles,
   Square,
   Trash2,
   Type as TypeIcon,
   Upload,
+  X,
 } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
@@ -61,10 +63,23 @@ import { CODE_THEME_OPTIONS, themeIdOf } from "@/lib/code";
 import { CODE_FONTS, TEXT_FONTS, fontIdOf, fontStack } from "@/lib/fonts";
 import { SHADOW_OVERLAYS, shadowOverlayDataUrl } from "@/lib/backdrop";
 import { MESH_PRESETS, meshCss } from "@/lib/mesh";
+import {
+  getCustomGradientsServerSnapshot,
+  getCustomGradientsSnapshot,
+  getCustomMeshesServerSnapshot,
+  getCustomMeshesSnapshot,
+  getCustomSolidsServerSnapshot,
+  getCustomSolidsSnapshot,
+  saveCustomGradients,
+  saveCustomMeshes,
+  saveCustomSolids,
+  subscribeCustomPresets,
+} from "@/lib/customPresets";
+import type { CustomMeshPreset } from "@/lib/customPresets";
 import { paletteGradient, paletteRandomPair } from "@/lib/palette";
 import { extractFramePalette } from "@/lib/framePalette";
 import { DeviceDialog } from "./DeviceDialog";
-import { clamp, cn, baseName, fileToDataUrl, imageSize } from "@/lib/utils";
+import { clamp, cn, baseName, fileToDataUrl, imageSize, uid } from "@/lib/utils";
 import { toast } from "sonner";
 import { loadVideoInfo } from "@/lib/video";
 
@@ -105,24 +120,55 @@ function Swatch({
   background,
   active,
   onClick,
+  onRemove,
+  removeLabel,
 }: {
   background: string;
   active: boolean;
   onClick: () => void;
+  onRemove?: () => void;
+  removeLabel?: string;
 }) {
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={cn(
-        "h-8 w-full rounded-lg border transition-[border-color,box-shadow] duration-150 ease-out",
-        active
-          ? "border-primary ring-2 ring-primary/25"
-          : "border-border hover:border-foreground/20",
-      )}
-      style={{ background }}
-    />
+    <div className="group relative">
+      <button
+        type="button"
+        onClick={onClick}
+        className={cn(
+          "h-8 w-full rounded-lg border transition-[border-color,box-shadow] duration-150 ease-out",
+          active
+            ? "border-primary ring-2 ring-primary/25"
+            : "border-border hover:border-foreground/20",
+        )}
+        style={{ background }}
+      />
+      {onRemove ? (
+        <button
+          type="button"
+          aria-label={removeLabel}
+          onClick={(event) => {
+            event.stopPropagation();
+            onRemove();
+          }}
+          className="absolute right-0.5 top-0.5 flex h-4 w-4 items-center justify-center rounded-full border border-border bg-card text-muted-foreground opacity-0 shadow-sm transition-opacity duration-150 hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
+        >
+          <X className="h-2.5 w-2.5" />
+        </button>
+      ) : null}
+    </div>
   );
+}
+
+function meshColorsOf(background: Extract<Background, { type: "mesh" }>) {
+  return (
+    background.colors ??
+    MESH_PRESETS.find((preset) => preset.id === background.preset)?.colors ??
+    MESH_PRESETS[0].colors
+  );
+}
+
+function sameColors(a: readonly string[], b: readonly string[]) {
+  return a.length === b.length && a.every((color, index) => color.toLowerCase() === b[index].toLowerCase());
 }
 
 function Toggle({ checked, onChange, label, animatable = false, discrete = false }: {
@@ -384,6 +430,21 @@ export function RightPanel() {
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [framePick, setFramePick] = useState<{ key: string; colors: string[] } | null>(null);
   const [pickingFrame, setPickingFrame] = useState(false);
+  const customGradients = useSyncExternalStore(
+    subscribeCustomPresets,
+    getCustomGradientsSnapshot,
+    getCustomGradientsServerSnapshot,
+  );
+  const customMeshes = useSyncExternalStore(
+    subscribeCustomPresets,
+    getCustomMeshesSnapshot,
+    getCustomMeshesServerSnapshot,
+  );
+  const customSolids = useSyncExternalStore(
+    subscribeCustomPresets,
+    getCustomSolidsSnapshot,
+    getCustomSolidsServerSnapshot,
+  );
   const bgInputRef = useRef<HTMLInputElement>(null);
   const replaceInputRef = useRef<HTMLInputElement>(null);
   const designScrollRef = useRef<HTMLDivElement>(null);
@@ -437,6 +498,57 @@ export function RightPanel() {
     }, { history });
   };
 
+  const saveGradientPreset = () => {
+    if (artboard.background.type !== "gradient") return;
+    const { from, to, angle } = artboard.background;
+    const exists =
+      GRADIENT_PRESETS.some((preset) => preset.from === from && preset.to === to) ||
+      customGradients.some((preset) => preset.from === from && preset.to === to);
+    if (exists) {
+      toast(t("panel.presetExists"));
+      return;
+    }
+    saveCustomGradients([...customGradients, { id: uid(), from, to, angle }]);
+    toast(t("panel.presetSaved"));
+  };
+
+  const saveMeshPreset = () => {
+    if (artboard.background.type !== "mesh") return;
+    const colors = meshColorsOf(artboard.background);
+    const exists =
+      MESH_PRESETS.some((preset) => sameColors(preset.colors, colors)) ||
+      customMeshes.some((preset) => sameColors(preset.colors, colors));
+    if (exists) {
+      toast(t("panel.presetExists"));
+      return;
+    }
+    const preset: CustomMeshPreset = { id: uid(), colors };
+    saveCustomMeshes([...customMeshes, preset]);
+    setBackground({ type: "mesh", preset: preset.id, colors });
+    toast(t("panel.presetSaved"));
+  };
+
+  const setMeshColor = (index: number, color: string) => {
+    if (artboard.background.type !== "mesh") return;
+    const colors = meshColorsOf(artboard.background).slice() as [string, string, string];
+    colors[index] = color;
+    setBackground({ ...artboard.background, colors }, false);
+  };
+
+  const saveSolidPreset = () => {
+    if (artboard.background.type !== "solid") return;
+    const color = artboard.background.color;
+    const exists =
+      SOLID_PRESETS.some((preset) => preset.toLowerCase() === color.toLowerCase()) ||
+      customSolids.some((preset) => preset.color.toLowerCase() === color.toLowerCase());
+    if (exists) {
+      toast(t("panel.presetExists"));
+      return;
+    }
+    saveCustomSolids([...customSolids, { id: uid(), color }]);
+    toast(t("panel.presetSaved"));
+  };
+
   const updateBackdrop = (patch: Partial<BackdropSettings>, history = true) => {
     editBackdrop(patch, { history });
   };
@@ -478,7 +590,7 @@ export function RightPanel() {
     }
     if (Math.random() < 0.5) {
       const preset = MESH_PRESETS[Math.floor(Math.random() * MESH_PRESETS.length)];
-      setBackground({ type: "mesh", preset: preset.id });
+      setBackground({ type: "mesh", preset: preset.id, colors: preset.colors });
     } else {
       const preset = GRADIENT_PRESETS[Math.floor(Math.random() * GRADIENT_PRESETS.length)];
       setBackground({
@@ -737,7 +849,11 @@ export function RightPanel() {
                   } else if (type === "solid") {
                     setBackground({ type: "solid", color: "#f4f4f5" });
                   } else if (type === "mesh") {
-                    setBackground({ type: "mesh", preset: MESH_PRESETS[0].id });
+                    setBackground({
+                      type: "mesh",
+                      preset: MESH_PRESETS[0].id,
+                      colors: MESH_PRESETS[0].colors,
+                    });
                   } else if (type === "none") {
                     setBackground({ type: "none" });
                   } else {
@@ -748,7 +864,20 @@ export function RightPanel() {
 
               {artboard.background.type === "gradient" ? (
                 <>
-                  <div className="mt-3 grid grid-cols-4 gap-1.5">
+                  <div className="mb-2 mt-3 flex items-center justify-between gap-2">
+                    <h3 className="text-[11px] font-medium text-muted-foreground">
+                      {t("panel.gradientPresets")}
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={saveGradientPreset}
+                      className="flex items-center gap-1 text-[11px] font-medium text-primary hover:text-primary"
+                    >
+                      <Plus className="h-3 w-3" />
+                      {t("panel.savePreset")}
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-4 gap-1.5">
                     {GRADIENT_PRESETS.map((preset) => (
                       <Swatch
                         key={preset.id}
@@ -766,6 +895,31 @@ export function RightPanel() {
                             angle: preset.angle,
                           })
                         }
+                      />
+                    ))}
+                    {customGradients.map((preset) => (
+                      <Swatch
+                        key={preset.id}
+                        background={`linear-gradient(${preset.angle}deg, ${preset.from}, ${preset.to})`}
+                        active={
+                          artboard.background.type === "gradient" &&
+                          artboard.background.from === preset.from &&
+                          artboard.background.to === preset.to
+                        }
+                        onClick={() =>
+                          setBackground({
+                            type: "gradient",
+                            from: preset.from,
+                            to: preset.to,
+                            angle: preset.angle,
+                          })
+                        }
+                        onRemove={() =>
+                          saveCustomGradients(
+                            customGradients.filter((item) => item.id !== preset.id),
+                          )
+                        }
+                        removeLabel={t("panel.removePreset")}
                       />
                     ))}
                   </div>
@@ -819,10 +973,19 @@ export function RightPanel() {
 
               {artboard.background.type === "solid" ? (
                 <div className="mt-3 space-y-2">
-                  <h3 className="flex items-center gap-1 text-[11px] font-medium text-muted-foreground">
-                    {t("common.color")}
-                    <KeyframeHint />
-                  </h3>
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-[11px] font-medium text-muted-foreground">
+                      {t("panel.solidPresets")}
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={saveSolidPreset}
+                      className="flex items-center gap-1 text-[11px] font-medium text-primary hover:text-primary"
+                    >
+                      <Plus className="h-3 w-3" />
+                      {t("panel.savePreset")}
+                    </button>
+                  </div>
                   <div className="grid grid-cols-5 gap-1.5">
                     {SOLID_PRESETS.map((color) => (
                       <Swatch
@@ -835,24 +998,117 @@ export function RightPanel() {
                         onClick={() => setBackground({ type: "solid", color })}
                       />
                     ))}
+                    {customSolids.map((preset) => (
+                      <Swatch
+                        key={preset.id}
+                        background={preset.color}
+                        active={
+                          artboard.background.type === "solid" &&
+                          artboard.background.color === preset.color
+                        }
+                        onClick={() => setBackground({ type: "solid", color: preset.color })}
+                        onRemove={() =>
+                          saveCustomSolids(
+                            customSolids.filter((item) => item.id !== preset.id),
+                          )
+                        }
+                        removeLabel={t("panel.removePreset")}
+                      />
+                    ))}
                   </div>
+                  <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground/70">
+                    <span className="flex shrink-0 items-center gap-1">
+                      {t("common.color")}
+                      <KeyframeHint />
+                    </span>
+                    <ColorField
+                      value={artboard.background.color}
+                      onChange={(color) => setBackground({ type: "solid", color }, false)}
+                      label={t("common.color")}
+                      className="h-7 flex-1"
+                    />
+                  </label>
                 </div>
               ) : null}
 
               {artboard.background.type === "mesh" ? (
-                <div className="mt-3 grid grid-cols-4 gap-1.5">
-                  {MESH_PRESETS.map((preset) => (
-                    <Swatch
-                      key={preset.id}
-                      background={meshCss(preset.id)}
-                      active={
-                        artboard.background.type === "mesh" &&
-                        artboard.background.preset === preset.id
-                      }
-                      onClick={() => setBackground({ type: "mesh", preset: preset.id })}
-                    />
-                  ))}
-                </div>
+                <>
+                  <div className="mb-2 mt-3 flex items-center justify-between gap-2">
+                    <h3 className="text-[11px] font-medium text-muted-foreground">
+                      {t("panel.meshPresets")}
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={saveMeshPreset}
+                      className="flex items-center gap-1 text-[11px] font-medium text-primary hover:text-primary"
+                    >
+                      <Plus className="h-3 w-3" />
+                      {t("panel.savePreset")}
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {MESH_PRESETS.map((preset) => (
+                      <Swatch
+                        key={preset.id}
+                        background={meshCss(preset.id, preset.colors)}
+                        active={
+                          artboard.background.type === "mesh" &&
+                          artboard.background.preset === preset.id &&
+                          sameColors(meshColorsOf(artboard.background), preset.colors)
+                        }
+                        onClick={() =>
+                          setBackground({
+                            type: "mesh",
+                            preset: preset.id,
+                            colors: preset.colors,
+                          })
+                        }
+                      />
+                    ))}
+                    {customMeshes.map((preset) => (
+                      <Swatch
+                        key={preset.id}
+                        background={meshCss(preset.id, preset.colors)}
+                        active={
+                          artboard.background.type === "mesh" &&
+                          artboard.background.preset === preset.id &&
+                          sameColors(meshColorsOf(artboard.background), preset.colors)
+                        }
+                        onClick={() =>
+                          setBackground({
+                            type: "mesh",
+                            preset: preset.id,
+                            colors: preset.colors,
+                          })
+                        }
+                        onRemove={() =>
+                          saveCustomMeshes(
+                            customMeshes.filter((item) => item.id !== preset.id),
+                          )
+                        }
+                        removeLabel={t("panel.removePreset")}
+                      />
+                    ))}
+                  </div>
+                  <div className="mt-3 grid grid-cols-3 gap-2">
+                    {meshColorsOf(artboard.background).map((color, index) => (
+                      <label
+                        key={index}
+                        className="flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground/70"
+                      >
+                        <span className="shrink-0">
+                          {t("panel.meshColor", { index: index + 1 })}
+                        </span>
+                        <ColorField
+                          value={color}
+                          onChange={(next) => setMeshColor(index, next)}
+                          label={t("panel.meshColor", { index: index + 1 })}
+                          className="h-7 flex-1"
+                        />
+                      </label>
+                    ))}
+                  </div>
+                </>
               ) : null}
 
               {artboard.background.type === "image" ? (

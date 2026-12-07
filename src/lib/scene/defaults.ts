@@ -94,7 +94,7 @@ export function backgroundCss(bg: Background): string {
   if (bg.type === "gradient") return `linear-gradient(${bg.angle}deg, ${bg.from}, ${bg.to})`;
   if (bg.type === "mesh") {
     const preset = MESH_PRESETS.find((item) => item.id === bg.preset) ?? MESH_PRESETS[0];
-    return meshCss(preset.id);
+    return meshCss(preset.id, bg.colors);
   }
   if (bg.type === "none") {
     return "repeating-conic-gradient(#e4e4e7 0% 25%, #ffffff 0% 50%) 50% / 12px 12px";

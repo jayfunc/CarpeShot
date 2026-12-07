@@ -11,7 +11,7 @@ export type Tool =
 export type Background =
   | { type: "solid"; color: string }
   | { type: "gradient"; from: string; to: string; angle: number }
-  | { type: "mesh"; preset: string }
+  | { type: "mesh"; preset: string; colors?: [string, string, string] }
   | { type: "image"; src: string }
   | { type: "none" };
 

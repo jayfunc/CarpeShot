@@ -314,8 +314,19 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
       const patch = diffSnapshot(previous, next);
       previous = next;
       if (!patch) return;
+      const latest = useEditor.getState();
+      if (!latest.scene.timeline) {
+        // Without a timeline the playhead preview is a live mirror of the scene;
+        // re-sample it so edits stay visible instead of pinning the mount state.
+        if (latest.previewSnapshot) {
+          const total = durationRef.current;
+          canvasRef.current?.previewTimeline(
+            total > 0 ? (latest.previewTime ?? 0) / total : 0,
+          );
+        }
+        return;
+      }
       if (!autoKeyRef.current) return;
-      if (!state.scene.timeline) return;
       if (Date.now() - getLastHistoryJumpAt() < 400) return;
       const at = Math.round(timeRef.current * 100) / 100;
       useEditor.getState().update(
@@ -325,7 +336,6 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
         },
         { history: false },
       );
-      const latest = useEditor.getState();
       if (latest.previewSnapshot) {
         const total = latest.scene.timeline?.duration ?? 5;
         canvasRef.current?.previewTimeline(total > 0 ? at / total : 0);
