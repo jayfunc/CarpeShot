@@ -668,8 +668,6 @@ export function RightPanel() {
   const selectedKind = useEditor((s) => s.selectedKind);
   const update = useEditor((s) => s.update);
   const select = useEditor((s) => s.select);
-  const beginGesture = useEditor((s) => s.beginGesture);
-  const endGesture = useEditor((s) => s.endGesture);
   const [tab, setTab] = useState<"design" | "layers">("design");
   const [deviceOpen, setDeviceOpen] = useState(false);
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -941,34 +939,6 @@ export function RightPanel() {
                   onCommit={(value) =>
                     update((s) => resizeArtboard(s, s.artboard.width, value))
                   }
-                />
-              </div>
-              <div className="mt-3 space-y-3">
-                <SliderRow
-                  label={t("panel.padding")}
-                  value={artboard.padding}
-                  min={0}
-                  max={35}
-                  suffix="%"
-                  onGestureStart={beginGesture}
-                  onGestureEnd={endGesture}
-                  onChange={(value) =>
-                    update(
-                      (s) => {
-                        s.artboard.padding = value;
-                        fitShots(s);
-                      },
-                      { history: false },
-                    )
-                  }
-                />
-                <SliderRow
-                  label={t("panel.cornerRadius")}
-                    animatable
-                  value={artboard.radius}
-                  min={0}
-                  max={80}
-                  onChange={(value) => update((s) => void (s.artboard.radius = value))}
                 />
               </div>
             </PanelSection>
