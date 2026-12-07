@@ -171,6 +171,251 @@ function sameColors(a: readonly string[], b: readonly string[]) {
   return a.length === b.length && a.every((color, index) => color.toLowerCase() === b[index].toLowerCase());
 }
 
+const SHADOW_STYLES = [
+  { id: "hug", blur: 20, opacity: 0.5, offsetY: 6 },
+  { id: "soft", blur: 42, opacity: 0.3, offsetY: 12 },
+  { id: "spread", blur: 60, opacity: 0.28, offsetY: 22 },
+] as const;
+
+function shadowStyleOf(shadow: Shot["shadow"]) {
+  if (!shadow.enabled) return null;
+  const style = SHADOW_STYLES.find(
+    (item) => item.blur === shadow.blur && Math.abs(item.opacity - shadow.opacity) < 0.001,
+  );
+  return style?.id ?? null;
+}
+
+function ModeSwitch({
+  value,
+  onChange,
+}: {
+  value: "preset" | "manual";
+  onChange: (value: "preset" | "manual") => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <ToggleGroup
+      type="single"
+      value={value}
+      onValueChange={(next) => {
+        if (next) onChange(next as "preset" | "manual");
+      }}
+      className="flex shrink-0 gap-1"
+    >
+      {(["preset", "manual"] as const).map((mode) => (
+        <ToggleGroupItem
+          key={mode}
+          value={mode}
+          className="h-6 rounded-md border border-border px-2 text-[11px] leading-none text-muted-foreground data-[state=on]:border-primary data-[state=on]:bg-primary/10 data-[state=on]:text-primary"
+        >
+          {t(mode === "preset" ? "shot.presetMode" : "shot.manualMode")}
+        </ToggleGroupItem>
+      ))}
+    </ToggleGroup>
+  );
+}
+
+function ShadowControls({
+  shadow,
+  onPatch,
+}: {
+  shadow: Shot["shadow"];
+  onPatch: (patch: Partial<Shot>, history?: boolean) => void;
+}) {
+  const { t } = useI18n();
+  const styleId = shadowStyleOf(shadow);
+  const [tab, setTab] = useState<"preset" | "manual">(
+    shadow.enabled && !styleId ? "manual" : "preset",
+  );
+  const distance = Math.max(Math.abs(shadow.offsetX ?? 0), Math.abs(shadow.offsetY));
+  const lightKey =
+    Math.abs(shadow.offsetX ?? 0) < 0.5 && Math.abs(shadow.offsetY) < 0.5
+      ? "0,0"
+      : `${Math.sign(shadow.offsetX ?? 0)},${Math.sign(shadow.offsetY)}`;
+
+  const patchShadow = (patch: Partial<Shot["shadow"]>, history = true) =>
+    onPatch({ shadow: { ...shadow, ...patch } }, history);
+
+  return (
+    <>
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs text-muted-foreground">{t("shot.shadow")}</span>
+        <ModeSwitch value={tab} onChange={setTab} />
+      </div>
+      {tab === "preset" ? (
+        <Segmented
+          columns={4}
+          size="sm"
+          value={!shadow.enabled ? "none" : (styleId ?? "")}
+          options={[
+            { value: "none", label: t("common.none") },
+            { value: "hug", label: t("shot.hug") },
+            { value: "soft", label: t("shot.smooth") },
+            { value: "spread", label: t("shot.spread") },
+          ]}
+          onChange={(id) => {
+            if (id === "none") {
+              patchShadow({ enabled: false });
+              return;
+            }
+            const style = SHADOW_STYLES.find((item) => item.id === id);
+            if (!style) return;
+            patchShadow({
+              enabled: true,
+              blur: style.blur,
+              opacity: style.opacity,
+              offsetX: 0,
+              offsetY: style.offsetY,
+            });
+          }}
+        />
+      ) : (
+        <>
+          <SliderRow
+            label={t("panel.blur")}
+            animatable
+            value={shadow.blur}
+            min={0}
+            max={120}
+            onChange={(value) => patchShadow({ enabled: true, blur: value }, false)}
+          />
+          <SliderRow
+            label={t("panel.opacity")}
+            animatable
+            value={Math.round(shadow.opacity * 100)}
+            min={0}
+            max={80}
+            suffix="%"
+            onChange={(value) => patchShadow({ enabled: true, opacity: value / 100 }, false)}
+          />
+          <SliderRow
+            label={t("shot.distance")}
+            animatable
+            value={Math.round(distance)}
+            min={0}
+            max={80}
+            onChange={(value) => {
+              const dx = Math.sign(shadow.offsetX ?? 0);
+              const dy = Math.sign(shadow.offsetY);
+              const hasDirection = dx !== 0 || dy !== 0;
+              patchShadow(
+                {
+                  enabled: true,
+                  offsetX: (hasDirection ? dx : 0) * value,
+                  offsetY: (hasDirection ? dy : 1) * value,
+                },
+                false,
+              );
+            }}
+          />
+        </>
+      )}
+      {tab === "manual" || shadow.enabled ? (
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs text-muted-foreground">{t("shot.light")}</span>
+          <ToggleGroup
+            type="single"
+            value={lightKey}
+            onValueChange={(value) => {
+              if (!value) return;
+              const [dx, dy] = value.split(",").map(Number);
+              const magnitude = dx === 0 && dy === 0 ? 0 : Math.max(12, distance);
+              patchShadow({
+                enabled: true,
+                offsetX: dx * magnitude,
+                offsetY: dy * magnitude,
+              });
+            }}
+            className="grid grid-cols-3 gap-1"
+          >
+            {[
+              { dx: -1, dy: -1, glyph: "↖", label: t("shot.dirTopLeft") },
+              { dx: 0, dy: -1, glyph: "↑", label: t("shot.dirTop") },
+              { dx: 1, dy: -1, glyph: "↗", label: t("shot.dirTopRight") },
+              { dx: -1, dy: 0, glyph: "←", label: t("shot.dirLeft") },
+              { dx: 0, dy: 0, glyph: "•", label: t("shot.dirAmbient") },
+              { dx: 1, dy: 0, glyph: "→", label: t("shot.dirRight") },
+              { dx: -1, dy: 1, glyph: "↙", label: t("shot.dirBottomLeft") },
+              { dx: 0, dy: 1, glyph: "↓", label: t("shot.dirBottom") },
+              { dx: 1, dy: 1, glyph: "↘", label: t("shot.dirBottomRight") },
+            ].map((direction) => (
+              <ToggleGroupItem
+                key={direction.label}
+                value={`${direction.dx},${direction.dy}`}
+                aria-label={direction.label}
+                className="h-7 w-7 rounded-md border border-border text-[11px] leading-none text-muted-foreground data-[state=on]:border-primary data-[state=on]:bg-primary/10 data-[state=on]:text-primary"
+              >
+                {direction.glyph}
+              </ToggleGroupItem>
+            ))}
+          </ToggleGroup>
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+const BORDER_RADII = { sharp: 0, smooth: 24, round: 48 } as const;
+
+function BorderControls({
+  radius,
+  onPatch,
+}: {
+  radius: number;
+  onPatch: (patch: Partial<Shot>, history?: boolean) => void;
+}) {
+  const { t } = useI18n();
+  const matched =
+    radius === BORDER_RADII.sharp
+      ? "sharp"
+      : radius === BORDER_RADII.smooth
+        ? "smooth"
+        : radius === BORDER_RADII.round
+          ? "round"
+          : null;
+  const [tab, setTab] = useState<"preset" | "manual">(matched ? "preset" : "manual");
+
+  return (
+    <div className="mt-5 space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="text-[11px] font-medium text-muted-foreground">{t("shot.border")}</h3>
+        <ModeSwitch value={tab} onChange={setTab} />
+      </div>
+      {tab === "preset" ? (
+        <Segmented
+          columns={3}
+          size="sm"
+          value={matched ?? ""}
+          options={[
+            { value: "sharp", label: t("shot.sharp") },
+            { value: "smooth", label: t("shot.smooth") },
+            { value: "round", label: t("shot.round") },
+          ]}
+          onChange={(mode) => onPatch({ radius: BORDER_RADII[mode as keyof typeof BORDER_RADII] })}
+        />
+      ) : (
+        <>
+          <SliderRow
+            label={t("panel.cornerRadius")}
+            animatable
+            value={radius}
+            min={0}
+            max={80}
+            onChange={(value) => onPatch({ radius: value }, false)}
+          />
+          <button
+            type="button"
+            className="text-[11px] font-medium text-muted-foreground hover:text-foreground"
+            onClick={() => onPatch({ radius: 12 })}
+          >
+            {t("shot.resetBorder")}
+          </button>
+        </>
+      )}
+    </div>
+  );
+}
+
 function Toggle({ checked, onChange, label, animatable = false, discrete = false }: {
   checked: boolean;
   onChange: (v: boolean) => void;
@@ -464,21 +709,6 @@ export function RightPanel() {
   // A pick belongs to the shot set it was sampled from; dropping that set drops the pick.
   const framePalette = framePick?.key === shotsKey ? framePick.colors : [];
   const displayPalette = framePalette.length ? framePalette : palette;
-  const shadowMode = !selectedShot?.shadow.enabled
-    ? "none"
-    : selectedShot.shadow.blur >= 45
-      ? "spread"
-      : "hug";
-  const shadowIntensity = !selectedShot
-    ? "medium"
-    : selectedShot.shadow.opacity >= 0.4
-      ? "high"
-      : selectedShot.shadow.opacity <= 0.2
-        ? "low"
-        : "medium";
-  const lightKey = selectedShot
-    ? `${Math.sign(selectedShot.shadow.offsetX ?? 0)},${Math.sign(selectedShot.shadow.offsetY)}`
-    : "";
   const selectedAnnotation =
     selectedKind === "annotation"
       ? scene.annotations.find((node) => node.id === selectedId)
@@ -1493,48 +1723,12 @@ export function RightPanel() {
                     {t("shot.videoNote")}
                   </div>
                 ) : null}
-                <div className="mt-5 space-y-2">
-                  <h3 className="text-[11px] font-medium text-muted-foreground">
-                    {t("shot.border")}
-                  </h3>
-                  <Segmented
-                    columns={3}
-                    size="sm"
-                    value={
-                      selectedShot.radius <= 0
-                        ? "sharp"
-                        : selectedShot.radius >= 40
-                          ? "round"
-                          : "smooth"
-                    }
-                    options={[
-                      { value: "sharp", label: t("shot.sharp") },
-                      { value: "smooth", label: t("shot.smooth") },
-                      { value: "round", label: t("shot.round") },
-                    ]}
-                    onChange={(mode) =>
-                      patchShot(selectedShot.id, {
-                        radius: mode === "sharp" ? 0 : mode === "smooth" ? 24 : 48,
-                      })
-                    }
-                  />
-                  <button
-                    type="button"
-                    className="text-[11px] font-medium text-muted-foreground hover:text-foreground"
-                    onClick={() => patchShot(selectedShot.id, { radius: 12 })}
-                  >
-                    {t("shot.resetBorder")}
-                  </button>
-                </div>
+                <BorderControls
+                  key={selectedShot.id}
+                  radius={selectedShot.radius}
+                  onPatch={(patch, history) => patchShot(selectedShot.id, patch, history)}
+                />
                 <div className="mt-3 space-y-3">
-                  <SliderRow
-                    label={t("panel.cornerRadius")}
-                    animatable
-                    value={selectedShot.radius}
-                    min={0}
-                    max={80}
-                    onChange={(value) => patchShot(selectedShot.id, { radius: value }, false)}
-                  />
                   <SliderRow
                     label={t("shot.rotation")}
                     animatable
@@ -1637,144 +1831,11 @@ export function RightPanel() {
                       {t("shot.tiltNote")}
                     </p>
                   )}
-                  <Segmented
-                    columns={3}
-                    size="sm"
-                    value={shadowMode}
-                    options={[
-                      { value: "none", label: t("common.none") },
-                      { value: "spread", label: t("shot.spread") },
-                      { value: "hug", label: t("shot.hug") },
-                    ]}
-                    onChange={(mode) => {
-                      if (mode === "none") {
-                        patchShot(selectedShot.id, {
-                          shadow: { ...selectedShot.shadow, enabled: false },
-                        });
-                        return;
-                      }
-                      const preset =
-                        mode === "spread"
-                          ? { enabled: true, blur: 60, opacity: 0.28, offsetX: 0, offsetY: 22 }
-                          : { enabled: true, blur: 20, opacity: 0.5, offsetX: 0, offsetY: 6 };
-                      patchShot(selectedShot.id, {
-                        shadow: { ...selectedShot.shadow, ...preset },
-                      });
-                    }}
+                  <ShadowControls
+                    key={selectedShot.id}
+                    shadow={selectedShot.shadow}
+                    onPatch={(patch, history) => patchShot(selectedShot.id, patch, history)}
                   />
-                  {selectedShot.shadow.enabled ? (
-                    <>
-                      <SliderRow
-                        label={t("panel.blur")}
-                    animatable
-                        value={selectedShot.shadow.blur}
-                        min={0}
-                        max={120}
-                        onChange={(value) =>
-                          patchShot(
-                            selectedShot.id,
-                            { shadow: { ...selectedShot.shadow, blur: value } },
-                            false,
-                          )
-                        }
-                      />
-                      <SliderRow
-                        label={t("panel.opacity")}
-                    animatable
-                        value={Math.round(selectedShot.shadow.opacity * 100)}
-                        min={0}
-                        max={80}
-                        suffix="%"
-                        onChange={(value) =>
-                          patchShot(
-                            selectedShot.id,
-                            { shadow: { ...selectedShot.shadow, opacity: value / 100 } },
-                            false,
-                          )
-                        }
-                      />
-                      <SliderRow
-                        label={t("shot.distance")}
-                    animatable
-                        value={selectedShot.shadow.offsetY}
-                        min={-40}
-                        max={80}
-                        onChange={(value) =>
-                          patchShot(
-                            selectedShot.id,
-                            { shadow: { ...selectedShot.shadow, offsetY: value } },
-                            false,
-                          )
-                        }
-                      />
-                      <Segmented
-                        columns={3}
-                        size="sm"
-                        value={shadowIntensity}
-                        options={[
-                          { value: "low", label: t("shot.intensityLow") },
-                          { value: "medium", label: t("shot.intensityMedium") },
-                          { value: "high", label: t("shot.intensityHigh") },
-                        ]}
-                        onChange={(level) => {
-                          const preset =
-                            level === "low"
-                              ? { blur: 28, opacity: 0.18 }
-                              : level === "high"
-                                ? { blur: 64, opacity: 0.45 }
-                                : { blur: 42, opacity: 0.3 };
-                          patchShot(selectedShot.id, {
-                            shadow: { ...selectedShot.shadow, enabled: true, ...preset },
-                          });
-                        }}
-                      />
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs text-muted-foreground">{t("shot.light")}</span>
-                        <ToggleGroup
-                          type="single"
-                          value={lightKey}
-                          onValueChange={(value) => {
-                            if (!value) return;
-                            const [dx, dy] = value.split(",").map(Number);
-                            const magnitude = Math.max(
-                              12,
-                              Math.abs(selectedShot.shadow.offsetY) || 22,
-                            );
-                            patchShot(selectedShot.id, {
-                              shadow: {
-                                ...selectedShot.shadow,
-                                enabled: true,
-                                offsetX: dx * magnitude,
-                                offsetY: dy * magnitude,
-                              },
-                            });
-                          }}
-                          className="grid grid-cols-3 gap-1"
-                        >
-                          {[
-                            { dx: -1, dy: -1, glyph: "↖", label: t("shot.dirTopLeft") },
-                            { dx: 0, dy: -1, glyph: "↑", label: t("shot.dirTop") },
-                            { dx: 1, dy: -1, glyph: "↗", label: t("shot.dirTopRight") },
-                            { dx: -1, dy: 0, glyph: "←", label: t("shot.dirLeft") },
-                            { dx: 0, dy: 0, glyph: "•", label: t("shot.dirAmbient") },
-                            { dx: 1, dy: 0, glyph: "→", label: t("shot.dirRight") },
-                            { dx: -1, dy: 1, glyph: "↙", label: t("shot.dirBottomLeft") },
-                            { dx: 0, dy: 1, glyph: "↓", label: t("shot.dirBottom") },
-                            { dx: 1, dy: 1, glyph: "↘", label: t("shot.dirBottomRight") },
-                          ].map((direction) => (
-                            <ToggleGroupItem
-                              key={direction.label}
-                              value={`${direction.dx},${direction.dy}`}
-                              aria-label={direction.label}
-                              className="h-7 w-7 rounded-md border border-border text-[11px] leading-none text-muted-foreground data-[state=on]:border-primary data-[state=on]:bg-primary/10 data-[state=on]:text-primary"
-                            >
-                              {direction.glyph}
-                            </ToggleGroupItem>
-                          ))}
-                        </ToggleGroup>
-                      </div>
-                    </>
-                  ) : null}
                   <div className="flex gap-1.5">
                     <Btn
                       variant="outline"

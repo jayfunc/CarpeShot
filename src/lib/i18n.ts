@@ -138,6 +138,9 @@ const en = {
   "panel.useColor": "Use {color}",
 
   "shot.title": "Media",
+  "shot.presetMode": "Preset",
+  "shot.manualMode": "Manual",
+  "shot.shadow": "Shadow",
   "shot.browser": "Browser",
   "shot.browserDark": "Dark",
   "shot.device": "Device",
@@ -570,6 +573,9 @@ const zh: Record<MessageKey, string> = {
   "panel.useColor": "使用 {color}",
 
   "shot.title": "素材",
+  "shot.presetMode": "预设",
+  "shot.manualMode": "手动",
+  "shot.shadow": "阴影",
   "shot.browser": "浏览器",
   "shot.browserDark": "暗色",
   "shot.device": "设备",
