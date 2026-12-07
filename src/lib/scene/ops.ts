@@ -18,13 +18,12 @@ export function shotsBBox(shots: Shot[]): { x: number; y: number; width: number;
   return { x: x1, y: y1, width: x2 - x1, height: y2 - y1 };
 }
 
-/** Scale and center all screenshots inside the artboard's padding area. */
+/** Scale and center all screenshots inside the artboard. */
 export function fitShots(scene: Scene): void {
   if (!scene.shots.length) return;
   const a = scene.artboard;
-  const pad = (Math.min(a.width, a.height) * a.padding) / 100;
-  const availW = Math.max(40, a.width - pad * 2);
-  const availH = Math.max(40, a.height - pad * 2);
+  const availW = Math.max(40, a.width);
+  const availH = Math.max(40, a.height);
   const box = shotsBBox(scene.shots);
   if (box.width <= 0 || box.height <= 0) return;
   const scale = Math.min(availW / box.width, availH / box.height);

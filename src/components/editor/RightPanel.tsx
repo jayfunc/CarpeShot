@@ -942,6 +942,16 @@ export function RightPanel() {
                   }
                 />
               </div>
+              <div className="mt-3">
+                <SliderRow
+                  label={t("panel.cornerRadius")}
+                  animatable
+                  value={artboard.radius}
+                  min={0}
+                  max={80}
+                  onChange={(value) => update((s) => void (s.artboard.radius = value))}
+                />
+              </div>
             </PanelSection>
 
             <PanelSection

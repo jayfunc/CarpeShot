@@ -187,6 +187,13 @@ export const useEditor = create<EditorState>()((set, get) => ({
     lastHistoryJumpAt = Date.now();
     const next = structuredClone(scene);
     normalizeTimeline(next);
+    // Scenes saved before the padding field was removed still carry the old
+    // 16px default radius; start them square like new canvases.
+    const legacyArtboard = next.artboard as typeof next.artboard & { padding?: number };
+    if (legacyArtboard.padding !== undefined) {
+      if (legacyArtboard.radius === 16) legacyArtboard.radius = 0;
+      delete legacyArtboard.padding;
+    }
     set({
       scene: next,
       sceneEpoch: get().sceneEpoch + 1,

@@ -314,8 +314,6 @@ export type Annotation =
 export interface Artboard {
   width: number;
   height: number;
-  /** Inset percentage used when fitting screenshots. */
-  padding: number;
   radius: number;
   background: Background;
   noise: number;
