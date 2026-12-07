@@ -29,6 +29,7 @@ interface EditorState {
   scene: Scene;
   sceneEpoch: number;
   previewSnapshot: AnimSnapshot | null;
+  previewTime: number | null;
   palette: string[];
   accent: string;
   language: Language;
@@ -42,7 +43,7 @@ interface EditorState {
   editingId: string | null;
 
   update: (mutator: (scene: Scene) => void, opts?: { history?: boolean }) => void;
-  setPreviewSnapshot: (snapshot: AnimSnapshot | null) => void;
+  setPreviewSnapshot: (snapshot: AnimSnapshot | null, time?: number | null) => void;
   setPalette: (palette: string[]) => void;
   setAccent: (accent: string) => void;
   setLanguage: (language: Language) => void;
@@ -62,6 +63,7 @@ export const useEditor = create<EditorState>()((set, get) => ({
   scene: baseScene(),
   sceneEpoch: 0,
   previewSnapshot: null,
+  previewTime: null,
   palette: [],
   accent: "",
   language: initialLanguage,
@@ -90,8 +92,8 @@ export const useEditor = create<EditorState>()((set, get) => ({
     gestureSnapshot = get().scene;
   },
 
-  setPreviewSnapshot(snapshot) {
-    set({ previewSnapshot: snapshot });
+  setPreviewSnapshot(snapshot, time = null) {
+    set({ previewSnapshot: snapshot, previewTime: snapshot ? (time ?? null) : null });
   },
 
   setPalette(palette) {
@@ -162,6 +164,7 @@ export const useEditor = create<EditorState>()((set, get) => ({
       scene: next,
       sceneEpoch: get().sceneEpoch + 1,
       previewSnapshot: null,
+      previewTime: null,
       palette: [],
       accent: "",
       name,
@@ -182,6 +185,7 @@ export const useEditor = create<EditorState>()((set, get) => ({
       scene: baseScene(),
       sceneEpoch: get().sceneEpoch + 1,
       previewSnapshot: null,
+      previewTime: null,
       palette: [],
       accent: "",
       name: "Untitled",

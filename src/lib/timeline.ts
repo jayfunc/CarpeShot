@@ -115,14 +115,58 @@ export function channelEasing(
   return out?.channels?.[channel] ?? out?.easing ?? fallback;
 }
 
-/** Raw segment progress -> eased progress for one channel. */
-function makeResolve(
-  out: KeyframeEasing | undefined,
-  fallback: EasingId | undefined,
+interface AnimSample<T> {
+  t: number;
+  value: T;
+  out?: KeyframeEasing;
+}
+
+/**
+ * Interpolates each channel between its own neighboring samples, so channels
+ * without a key at this time keep following their own keys instead of being
+ * frozen by another element's keyframe.
+ */
+function sampleSparse<T extends object>(
+  samples: AnimSample<T>[],
+  time: number,
+  fallback: T,
+  easing: EasingId | undefined,
   prefix: string,
-  raw: number,
-): (prop: string) => number {
-  return (prop) => easeValue(channelEasing(out, `${prefix}${prop}`, fallback), raw);
+): T {
+  const output = { ...fallback } as Record<string, unknown>;
+  if (!samples.length) return output as T;
+
+  for (const key of Object.keys(output)) {
+    const channelSamples: Array<{ t: number; value: number; out?: KeyframeEasing }> = [];
+    for (const sample of samples) {
+      const value = (sample.value as Record<string, unknown>)[key];
+      if (typeof value === "number") {
+        channelSamples.push({ t: sample.t, value, out: sample.out });
+      }
+    }
+    if (!channelSamples.length) continue;
+    const head = channelSamples[0];
+    if (time <= head.t) {
+      output[key] = head.value;
+      continue;
+    }
+    const tail = channelSamples[channelSamples.length - 1];
+    if (time >= tail.t) {
+      output[key] = tail.value;
+      continue;
+    }
+    for (let i = 0; i < channelSamples.length - 1; i += 1) {
+      const a = channelSamples[i];
+      const b = channelSamples[i + 1];
+      if (time >= a.t && time <= b.t) {
+        const span = b.t - a.t || 1;
+        const u = easeValue(channelEasing(a.out, `${prefix}${key}`, easing), (time - a.t) / span);
+        output[key] = a.value + (b.value - a.value) * u;
+        break;
+      }
+    }
+  }
+  return output as T;
 }
 
 function lerpValues(
@@ -153,56 +197,6 @@ function lerpValues(
   };
 }
 
-function mergeNumericRecords<T extends object>(
-  a: T,
-  b: T,
-  resolve: (prop: string) => number,
-): T {
-  const output = { ...a } as Record<string, unknown>;
-  for (const key of Object.keys(b)) {
-    const av = (a as Record<string, unknown>)[key];
-    const bv = (b as Record<string, unknown>)[key];
-    if (typeof av === "number" && typeof bv === "number") {
-      output[key] = av + (bv - av) * resolve(key);
-    } else if (key === "opacity") {
-      // Keyframes saved before opacity was animatable had no value; they were fully opaque.
-      const from = typeof av === "number" ? av : 1;
-      const to = typeof bv === "number" ? bv : 1;
-      output[key] = from + (to - from) * resolve(key);
-    } else if (typeof bv === "number" && typeof av !== "number") {
-      output[key] = bv;
-    }
-  }
-  return output as T;
-}
-
-function sampleNumericRecords<T extends object>(
-  samples: Array<{ t: number; value: T; out?: KeyframeEasing }>,
-  time: number,
-  easing: EasingId | undefined,
-  fallback: T,
-  channelPrefix: string,
-): T {
-  if (!samples.length) return fallback;
-  if (time <= samples[0].t) return samples[0].value;
-  const last = samples[samples.length - 1];
-  if (time >= last.t) return last.value;
-  for (let i = 0; i < samples.length - 1; i += 1) {
-    const a = samples[i];
-    const b = samples[i + 1];
-    if (time >= a.t && time <= b.t) {
-      const span = b.t - a.t || 1;
-      const raw = (time - a.t) / span;
-      return mergeNumericRecords(
-        a.value,
-        b.value,
-        makeResolve(a.out, easing, channelPrefix, raw),
-      );
-    }
-  }
-  return last.value;
-}
-
 export function sampleTimelineSnapshot(
   timeline: SceneTimeline | undefined,
   progress: number,
@@ -214,72 +208,33 @@ export function sampleTimelineSnapshot(
   const time = Math.max(0, Math.min(1, progress)) * duration;
   const easing = timeline?.easing;
 
-  const shotIds = new Set<string>([
-    ...Object.keys(base.shots),
-    ...keyframes.flatMap((keyframe) => Object.keys(keyframe.state.shots)),
-  ]);
   const shots: Record<string, ShotAnimValues> = {};
-  for (const id of shotIds) {
-    const samples = keyframes
-      .filter((keyframe) => keyframe.state.shots[id])
-      .map((keyframe) => ({
-        t: keyframe.t,
-        value: keyframe.state.shots[id],
-        out: keyframe.out,
-      }));
-    if (!samples.length) {
-      if (base.shots[id]) shots[id] = base.shots[id];
-      continue;
-    }
-    if (time <= samples[0].t) {
-      shots[id] = samples[0].value;
-      continue;
-    }
-    const last = samples[samples.length - 1];
-    if (time >= last.t) {
-      shots[id] = last.value;
-      continue;
-    }
-    for (let i = 0; i < samples.length - 1; i += 1) {
-      const a = samples[i];
-      const b = samples[i + 1];
-      if (time >= a.t && time <= b.t) {
-        const span = b.t - a.t || 1;
-        const raw = (time - a.t) / span;
-        shots[id] = lerpValues(
-          a.value,
-          b.value,
-          makeResolve(a.out, easing, channelKey("shot", id, ""), raw),
-        );
-        break;
-      }
-    }
+  for (const id of Object.keys(base.shots)) {
+    shots[id] = sampleSparse(
+      keyframes.flatMap((keyframe) =>
+        keyframe.state.shots[id]
+          ? [{ t: keyframe.t, value: keyframe.state.shots[id], out: keyframe.out }]
+          : [],
+      ),
+      time,
+      base.shots[id],
+      easing,
+      channelKey("shot", id, ""),
+    );
   }
 
   const baseAnnotations = base.annotations ?? {};
-  const annotationIds = new Set<string>([
-    ...Object.keys(baseAnnotations),
-    ...keyframes.flatMap((keyframe) => Object.keys(keyframe.state.annotations ?? {})),
-  ]);
   const annotations: Record<string, AnnotationAnimValues> = {};
-  for (const id of annotationIds) {
-    const samples = keyframes
-      .filter((keyframe) => keyframe.state.annotations?.[id])
-      .map((keyframe) => ({
-        t: keyframe.t,
-        value: keyframe.state.annotations![id],
-        out: keyframe.out,
-      }));
-    const fallback = baseAnnotations[id];
-    if (!samples.length) {
-      if (fallback) annotations[id] = fallback;
-      continue;
-    }
-    annotations[id] = sampleNumericRecords(
-      samples,
+  for (const id of Object.keys(baseAnnotations)) {
+    annotations[id] = sampleSparse(
+      keyframes.flatMap((keyframe) =>
+        keyframe.state.annotations?.[id]
+          ? [{ t: keyframe.t, value: keyframe.state.annotations[id], out: keyframe.out }]
+          : [],
+      ),
       time,
+      baseAnnotations[id],
       easing,
-      fallback ?? samples[0].value,
       channelKey("annotation", id, ""),
     );
   }
@@ -296,14 +251,15 @@ export function sampleTimelineSnapshot(
       noise: 0,
       artboardRadius: 0,
     };
-  const backdropSamples = keyframes
-    .filter((keyframe) => keyframe.state.backdrop)
-    .map((keyframe) => ({ t: keyframe.t, value: keyframe.state.backdrop!, out: keyframe.out }));
-  const backdrop = sampleNumericRecords(
-    backdropSamples,
+  const backdrop = sampleSparse(
+    keyframes.flatMap((keyframe) =>
+      keyframe.state.backdrop
+        ? [{ t: keyframe.t, value: keyframe.state.backdrop, out: keyframe.out }]
+        : [],
+    ),
     time,
-    easing,
     backdropBase,
+    easing,
     channelKey("backdrop", null, ""),
   );
 
@@ -366,6 +322,75 @@ export function applySnapshotToScene(base: Scene, snapshot: AnimSnapshot): Scene
   return next;
 }
 
+function mergeSnapshot(previous: AnimSnapshot, patch: AnimSnapshot): AnimSnapshot {
+  const shots: Record<string, ShotAnimValues> = { ...previous.shots };
+  for (const [id, values] of Object.entries(patch.shots)) {
+    shots[id] = { ...(shots[id] ?? {}), ...values } as ShotAnimValues;
+  }
+  const annotations: Record<string, AnnotationAnimValues> = {
+    ...(previous.annotations ?? {}),
+  };
+  for (const [id, values] of Object.entries(patch.annotations ?? {})) {
+    annotations[id] = { ...(annotations[id] ?? {}), ...values } as AnnotationAnimValues;
+  }
+  const backdrop =
+    previous.backdrop || patch.backdrop
+      ? ({ ...(previous.backdrop ?? {}), ...(patch.backdrop ?? {}) } as BackdropAnimValues)
+      : undefined;
+  const merged: AnimSnapshot = { shots, annotations };
+  if (backdrop) merged.backdrop = backdrop;
+  return merged;
+}
+
+function numericPatch<T extends object>(previous: T | undefined, next: T): T | null {
+  const patch: Record<string, number> = {};
+  let changed = false;
+  for (const [key, value] of Object.entries(next)) {
+    if (typeof value !== "number") continue;
+    const before = previous ? (previous as Record<string, unknown>)[key] : undefined;
+    if (before !== value) {
+      patch[key] = value;
+      changed = true;
+    }
+  }
+  return changed ? (patch as unknown as T) : null;
+}
+
+/** Keeps only the channels that changed, so keying one element leaves the rest alone. */
+export function diffSnapshot(previous: AnimSnapshot, next: AnimSnapshot): AnimSnapshot | null {
+  const shots: Record<string, ShotAnimValues> = {};
+  const annotations: Record<string, AnnotationAnimValues> = {};
+  let changed = false;
+  for (const [id, values] of Object.entries(next.shots)) {
+    const patch = numericPatch(previous.shots[id], values);
+    if (patch) {
+      shots[id] = patch;
+      changed = true;
+    }
+  }
+  for (const [id, values] of Object.entries(next.annotations ?? {})) {
+    const patch = numericPatch(previous.annotations?.[id], values);
+    if (patch) {
+      annotations[id] = patch;
+      changed = true;
+    }
+  }
+  const backdrop = next.backdrop ? numericPatch(previous.backdrop, next.backdrop) : null;
+  if (backdrop) changed = true;
+  if (!changed) return null;
+  return { shots, annotations, ...(backdrop ? { backdrop } : {}) };
+}
+
+export function keyframeHasElement(
+  keyframe: TimelineKeyframe,
+  kind: "shot" | "annotation",
+  id: string,
+): boolean {
+  return kind === "shot"
+    ? Boolean(keyframe.state.shots[id])
+    : Boolean(keyframe.state.annotations?.[id]);
+}
+
 export function upsertTimelineKeyframe(
   keyframes: TimelineKeyframe[],
   t: number,
@@ -375,10 +400,56 @@ export function upsertTimelineKeyframe(
   const rounded = Math.round(t * 100) / 100;
   const existing = keyframes.find((item) => Math.abs(item.t - rounded) <= 0.06);
   const rest = keyframes.filter((item) => Math.abs(item.t - rounded) > 0.06);
-  const next: TimelineKeyframe = { t: rounded, state };
+  const next: TimelineKeyframe = {
+    t: rounded,
+    state: existing ? mergeSnapshot(existing.state, state) : state,
+  };
   const keep = out ?? existing?.out;
   if (keep) next.out = keep;
   return [...rest, next].sort((a, b) => a.t - b.t);
+}
+
+/** Removes one element's entry at a time, keeping the frame when other entries remain. */
+export function removeElementFromKeyframeAt(
+  keyframes: TimelineKeyframe[],
+  t: number,
+  kind: "shot" | "annotation",
+  id: string,
+): TimelineKeyframe[] {
+  const output: TimelineKeyframe[] = [];
+  for (const keyframe of keyframes) {
+    if (Math.abs(keyframe.t - t) > 0.12) {
+      output.push(keyframe);
+      continue;
+    }
+    const shots = { ...keyframe.state.shots };
+    const annotations = { ...(keyframe.state.annotations ?? {}) };
+    if (kind === "shot") delete shots[id];
+    else delete annotations[id];
+    const empty =
+      !Object.keys(shots).length &&
+      !Object.keys(annotations).length &&
+      !keyframe.state.backdrop;
+    if (empty) continue;
+    const state: AnimSnapshot = { shots, annotations };
+    if (keyframe.state.backdrop) state.backdrop = keyframe.state.backdrop;
+    output.push({ ...keyframe, state });
+  }
+  return output;
+}
+
+/** Moves a whole keyframe, merging into an existing frame when the target overlaps it. */
+export function moveTimelineKeyframe(
+  keyframes: TimelineKeyframe[],
+  from: number,
+  to: number,
+): TimelineKeyframe[] {
+  const rounded = Math.round(to * 100) / 100;
+  const moved = keyframes.find((item) => Math.abs(item.t - from) <= 0.001);
+  if (!moved) return keyframes;
+  if (Math.abs(moved.t - rounded) <= 0.06) return keyframes;
+  const rest = keyframes.filter((item) => item !== moved);
+  return upsertTimelineKeyframe(rest, rounded, moved.state, moved.out);
 }
 
 export function removeTimelineKeyframeAt(

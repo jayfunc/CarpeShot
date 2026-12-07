@@ -6,6 +6,7 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -19,21 +20,25 @@ import {
   Stage,
   Transformer,
 } from "react-konva";
-import type { Annotation, Shot, Tool } from "@/lib/scene/types";
+import type { Annotation, Tool } from "@/lib/scene/types";
 import { useEditor } from "@/lib/store";
-import { annotationBounds } from "@/lib/scene/ops";
+import { annotationBounds, orderedLayers } from "@/lib/scene/ops";
 import { canvasToBlob, clamp, uid } from "@/lib/utils";
 import { CODE_FONT, codeLayout, resolveTheme } from "@/lib/code";
 import { getVideoEl, seekVideo } from "@/lib/video";
-import { hasTilt, projectQuad } from "@/lib/perspective";
+import { hasTilt, projectQuad, refreshTiltedVideos } from "@/lib/perspective";
 import {
   applySceneTransform,
   applySnapshotToScene,
   resetSceneTransform,
   sampleTimelineSnapshot,
   snapshotScene,
+  type CameraValues,
 } from "@/lib/timeline";
 import { backdropOf } from "@/lib/scene/defaults";
+import { applyElementTiming, hasElementTiming } from "@/lib/scene/timing";
+import { computeSnap } from "@/lib/scene/snap";
+import type { SnapGuide } from "@/lib/scene/snap";
 import { BackdropTop } from "./BackdropTop";
 import { Btn, IconBtn } from "@/components/ui";
 import { Textarea } from "@/components/ui/textarea";
@@ -58,7 +63,7 @@ export interface CanvasHandle {
     format: "mp4" | "webm";
     onProgress?: (progress: number) => void;
   }) => Promise<Blob>;
-  previewTimeline: (progress: number) => void;
+  previewTimeline: (progress: number, applyTiming?: boolean) => void;
   stopPreview: () => void;
   captureThumbnail: (progress: number, width: number) => Promise<string>;
   captureCurrentThumbnail: (width: number) => Promise<string>;
@@ -99,12 +104,19 @@ function readableTextColor(hex: string): string {
   return luminance > 0.62 ? "#111827" : hex;
 }
 
-export const CanvasStage = forwardRef<CanvasHandle, { onFiles: (files: File[]) => void }>(
-  function CanvasStage({ onFiles }, ref) {
+export const CanvasStage = forwardRef<
+  CanvasHandle,
+  { onFiles: (files: File[]) => void; onImport: () => void }
+>(function CanvasStage({ onFiles, onImport }, ref) {
     const { t } = useI18n();
     const scene = useEditor((s) => s.scene);
     const previewSnapshot = useEditor((s) => s.previewSnapshot);
-    const renderScene = previewSnapshot ? applySnapshotToScene(scene, previewSnapshot) : scene;
+    const previewTime = useEditor((s) => s.previewTime);
+    const renderScene = useMemo(() => {
+      const next = previewSnapshot ? applySnapshotToScene(scene, previewSnapshot) : scene;
+      if (previewSnapshot && previewTime != null) applyElementTiming(next, previewTime);
+      return next;
+    }, [scene, previewSnapshot, previewTime]);
     const accent = useEditor((s) => s.accent) || "#3f8477";
     const tool = useEditor((s) => s.tool);
     const selectedId = useEditor((s) => s.selectedId);
@@ -136,6 +148,7 @@ export const CanvasStage = forwardRef<CanvasHandle, { onFiles: (files: File[]) =
     const [size, setSize] = useState({ width: 0, height: 0 });
     const [view, setView] = useState<ViewState>({ zoom: 1, x: 0, y: 0 });
     const [draft, setDraft] = useState<DraftShape | null>(null);
+    const [snapGuides, setSnapGuides] = useState<SnapGuide[]>([]);
     const panRef = useRef<{
       pointer: { x: number; y: number };
       origin: { x: number; y: number };
@@ -232,6 +245,45 @@ export const CanvasStage = forwardRef<CanvasHandle, { onFiles: (files: File[]) =
       raf = requestAnimationFrame(loop);
       return () => cancelAnimationFrame(raf);
     }, [hasVideo]);
+
+    useEffect(() => {
+      const stage = stageRef.current;
+      if (!stage) return;
+      let lastKey = "";
+      const onDragMove = (event: Konva.KonvaEventObject<DragEvent>) => {
+        const target = event.target;
+        const id = target.id();
+        if (!id) return;
+        const scale = Math.max(0.01, Math.abs(target.getAbsoluteScale().x));
+        const result = computeSnap(
+          useEditor.getState().scene,
+          id,
+          target.x(),
+          target.y(),
+          6 / scale,
+        );
+        if (result.x !== target.x() || result.y !== target.y()) {
+          target.position({ x: result.x, y: result.y });
+        }
+        const key = result.guides
+          .map((guide) => `${guide.axis}:${guide.position}`)
+          .join("|");
+        if (key !== lastKey) {
+          lastKey = key;
+          setSnapGuides(result.guides);
+        }
+      };
+      const onDragEnd = () => {
+        lastKey = "";
+        setSnapGuides([]);
+      };
+      stage.on("dragmove", onDragMove);
+      stage.on("dragend", onDragEnd);
+      return () => {
+        stage.off("dragmove", onDragMove);
+        stage.off("dragend", onDragEnd);
+      };
+    }, []);
 
     const pointerInArtboard = useCallback((): { x: number; y: number } | null => {
       const group = artboardRef.current;
@@ -338,7 +390,7 @@ export const CanvasStage = forwardRef<CanvasHandle, { onFiles: (files: File[]) =
         let baseRy = 0;
         if (kind === "shot") {
           const shot = scene.shots.find((item) => item.id === id);
-          if (!shot || shot.device || shot.video) return false;
+          if (!shot || shot.device) return false;
           baseRx = shot.tilt?.rx ?? 0;
           baseRy = shot.tilt?.ry ?? 0;
         } else {
@@ -596,6 +648,7 @@ export const CanvasStage = forwardRef<CanvasHandle, { onFiles: (files: File[]) =
             });
             world.scale({ x: scale, y: scale });
             world.position({ x: 0, y: 0 });
+            refreshTiltedVideos();
             stage.draw();
             return stage.toDataURL({ pixelRatio: 1, mimeType: "image/jpeg", quality: 0.7 });
           } finally {
@@ -646,6 +699,7 @@ export const CanvasStage = forwardRef<CanvasHandle, { onFiles: (files: File[]) =
             stage.size({ width: outW, height: outH });
             world.scale({ x: scale, y: scale });
             world.position({ x: 0, y: 0 });
+            refreshTiltedVideos();
             stage.draw();
             const source = layer.getCanvas()._canvas as HTMLCanvasElement;
             const output = document.createElement("canvas");
@@ -688,18 +742,16 @@ export const CanvasStage = forwardRef<CanvasHandle, { onFiles: (files: File[]) =
 
           const nodes = stage.find(".shot-group") as unknown as Konva.Group[];
           const basePositions = nodes.map((node) => ({ x: node.x(), y: node.y() }));
-          const shotsGroup = stage.findOne(".shots-group") as Konva.Group | null;
-          const groupBase = shotsGroup
-            ? {
-                x: shotsGroup.x(),
-                y: shotsGroup.y(),
-                scaleX: shotsGroup.scaleX(),
-                scaleY: shotsGroup.scaleY(),
-                rotation: shotsGroup.rotation(),
-                offsetX: shotsGroup.offsetX(),
-                offsetY: shotsGroup.offsetY(),
-              }
-            : null;
+          const cameraNodes = stage.find(".shot-camera") as unknown as Konva.Group[];
+          const cameraBases = cameraNodes.map((node) => ({
+            x: node.x(),
+            y: node.y(),
+            scaleX: node.scaleX(),
+            scaleY: node.scaleY(),
+            rotation: node.rotation(),
+            offsetX: node.offsetX(),
+            offsetY: node.offsetY(),
+          }));
           const videoElements = useEditor
             .getState()
             .scene.shots.filter((shot) => shot.video?.src)
@@ -720,7 +772,19 @@ export const CanvasStage = forwardRef<CanvasHandle, { onFiles: (files: File[]) =
           const sceneState = useEditor.getState().scene;
           const timeline = sceneState.timeline;
           const timelineMode = Boolean(timeline && timeline.keyframes.length >= 2);
+          const timingMode = hasElementTiming(sceneState);
+          const sceneDuration = timeline?.duration ?? opts.duration;
           const parallax = Boolean(sceneState.backdrop?.parallax);
+
+          // Layers interleave freely, so the camera move is applied to each shot wrapper.
+          const applyCamera = (camera: CameraValues) => {
+            for (const node of cameraNodes) applySceneTransform(node, null, a, camera, false);
+            applySceneTransform(null, backdropGroup, a, camera, parallax);
+          };
+          const resetCamera = () => {
+            for (const node of cameraNodes) resetSceneTransform(node, null);
+            resetSceneTransform(null, backdropGroup);
+          };
 
           const saved = {
             width: stage.width(),
@@ -763,7 +827,7 @@ export const CanvasStage = forwardRef<CanvasHandle, { onFiles: (files: File[]) =
             await output.start();
 
             useEditor.getState().setPreviewSnapshot(null);
-            resetSceneTransform(shotsGroup, backdropGroup);
+            resetCamera();
             const waitPaint = () =>
               new Promise<void>((resolve) =>
                 requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
@@ -772,35 +836,38 @@ export const CanvasStage = forwardRef<CanvasHandle, { onFiles: (files: File[]) =
             for (let index = 0; index < total; index += 1) {
               const t = index / total;
               const phase = Math.sin(t * Math.PI * 4);
-              if (!timelineMode && (opts.preset === "float" || opts.preset === "drift")) {
-                nodes.forEach((node, nodeIndex) => {
-                  const base = basePositions[nodeIndex];
-                  if (opts.preset === "drift") {
-                    node.position({
-                      x: base.x + Math.cos(t * Math.PI * 4) * 10,
-                      y: base.y + phase * 12,
-                    });
-                  } else {
-                    node.position({ x: base.x, y: base.y + phase * 14 });
-                  }
-                });
-                resetSceneTransform(null, backdropGroup);
-              } else if (timelineMode && timeline) {
-                resetSceneTransform(shotsGroup, backdropGroup);
+              if (timelineMode || timingMode) {
+                resetCamera();
                 const sampled = sampleTimelineSnapshot(
                   timeline,
                   t,
                   snapshotScene(sceneState),
                 );
-                useEditor.getState().setPreviewSnapshot(sampled);
+                useEditor.getState().setPreviewSnapshot(sampled, t * sceneDuration);
                 await waitPaint();
-              } else {
-                const keyframe = { t: 0, zoom: 1, rotation: 0, x: 0, y: 0 };
-                if (opts.preset === "zoom") keyframe.zoom = 1 + phase * 0.05;
-                else if (opts.preset === "pan") keyframe.x = phase * 22;
-                else if (opts.preset === "rotate") keyframe.rotation = phase * 2.6;
-                else if (opts.preset === "slide") keyframe.y = phase * 26;
-                applySceneTransform(shotsGroup, backdropGroup, a, keyframe, parallax);
+              }
+              if (!timelineMode) {
+                if (opts.preset === "float" || opts.preset === "drift") {
+                  nodes.forEach((node, nodeIndex) => {
+                    const base = basePositions[nodeIndex];
+                    if (opts.preset === "drift") {
+                      node.position({
+                        x: base.x + Math.cos(t * Math.PI * 4) * 10,
+                        y: base.y + phase * 12,
+                      });
+                    } else {
+                      node.position({ x: base.x, y: base.y + phase * 14 });
+                    }
+                  });
+                  resetSceneTransform(null, backdropGroup);
+                } else {
+                  const keyframe = { t: 0, zoom: 1, rotation: 0, x: 0, y: 0 };
+                  if (opts.preset === "zoom") keyframe.zoom = 1 + phase * 0.05;
+                  else if (opts.preset === "pan") keyframe.x = phase * 22;
+                  else if (opts.preset === "rotate") keyframe.rotation = phase * 2.6;
+                  else if (opts.preset === "slide") keyframe.y = phase * 26;
+                  applyCamera(keyframe);
+                }
               }
               for (const element of videoElements) {
                 const duration = Number.isFinite(element.duration) ? element.duration : 0;
@@ -808,6 +875,7 @@ export const CanvasStage = forwardRef<CanvasHandle, { onFiles: (files: File[]) =
                   await seekVideo(element, (t * opts.duration) % duration);
                 }
               }
+              refreshTiltedVideos();
               stage.draw();
               await videoSource.add(t * opts.duration, 1 / opts.fps);
               opts.onProgress?.((index + 1) / total);
@@ -820,11 +888,14 @@ export const CanvasStage = forwardRef<CanvasHandle, { onFiles: (files: File[]) =
             nodes.forEach((node, index) => node.position(basePositions[index]));
             useEditor.getState().setPreviewSnapshot(null);
             videoElements.forEach((element) => element.play().catch(() => {}));
-            if (shotsGroup && groupBase) {
-              shotsGroup.position({ x: groupBase.x, y: groupBase.y });
-              shotsGroup.scale({ x: groupBase.scaleX, y: groupBase.scaleY });
-              shotsGroup.rotation(groupBase.rotation);
-              shotsGroup.offset({ x: groupBase.offsetX, y: groupBase.offsetY });
+            if (cameraNodes.length) {
+              cameraNodes.forEach((node, index) => {
+                const base = cameraBases[index];
+                node.position({ x: base.x, y: base.y });
+                node.scale({ x: base.scaleX, y: base.scaleY });
+                node.rotation(base.rotation);
+                node.offset({ x: base.offsetX, y: base.offsetY });
+              });
             }
             if (backdropGroup && backdropBase) {
               backdropGroup.position({ x: backdropBase.x, y: backdropBase.y });
@@ -843,29 +914,31 @@ export const CanvasStage = forwardRef<CanvasHandle, { onFiles: (files: File[]) =
             wrap.style.visibility = saved.visibility;
           }
         },
-        previewTimeline: (progress) => {
+        previewTimeline: (progress, applyTiming = false) => {
           const state = useEditor.getState().scene;
-          if (!state.timeline) return;
+          const duration = state.timeline?.duration ?? 5;
           const sampled = sampleTimelineSnapshot(
             state.timeline,
             progress,
             snapshotScene(state),
           );
-          useEditor.getState().setPreviewSnapshot(sampled);
+          useEditor.getState().setPreviewSnapshot(
+            sampled,
+            applyTiming ? progress * duration : null,
+          );
         },
         stopPreview: () => {
           useEditor.getState().setPreviewSnapshot(null);
         },
         captureThumbnail: async (progress, width) => {
           const state = useEditor.getState().scene;
-          if (state.timeline) {
-            const sampled = sampleTimelineSnapshot(
-              state.timeline,
-              progress,
-              snapshotScene(state),
-            );
-            useEditor.getState().setPreviewSnapshot(sampled);
-          }
+          const duration = state.timeline?.duration ?? 5;
+          const sampled = sampleTimelineSnapshot(
+            state.timeline,
+            progress,
+            snapshotScene(state),
+          );
+          useEditor.getState().setPreviewSnapshot(sampled, progress * duration);
           await new Promise<void>((resolve) =>
             requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
           );
@@ -957,6 +1030,11 @@ export const CanvasStage = forwardRef<CanvasHandle, { onFiles: (files: File[]) =
         : normalized(draft)
       : null;
 
+    const layers = orderedLayers(renderScene);
+    const orderedShots = layers.flatMap((layer) =>
+      layer.kind === "shot" ? [layer.shot] : [],
+    );
+
     return (
       <div
         ref={wrapRef}
@@ -1021,24 +1099,44 @@ export const CanvasStage = forwardRef<CanvasHandle, { onFiles: (files: File[]) =
                     backdrop={backdropOf(renderScene)}
                   />
                 </Group>
-                <Group name="shots-group">
-                  {renderScene.shots.map((shot: Shot) => (
-                    <ShotNode key={shot.id} shot={shot} interactive={tool === "select"} />
-                  ))}
-                </Group>
-                {renderScene.annotations.map((annotation) => (
-                  <AnnotationView
-                    key={annotation.id}
-                    node={annotation}
-                    shots={renderScene.shots}
-                    interactive={tool === "select"}
-                    editing={annotation.id === editingId}
-                  />
-                ))}
+                {layers.map((layer) =>
+                  layer.kind === "shot" ? (
+                    <Group key={layer.id} name="shot-camera">
+                      <ShotNode shot={layer.shot} interactive={tool === "select"} />
+                    </Group>
+                  ) : (
+                    <AnnotationView
+                      key={layer.id}
+                      node={layer.annotation}
+                      shots={orderedShots}
+                      interactive={tool === "select"}
+                      editing={layer.id === editingId}
+                    />
+                  ),
+                )}
                 <BackdropTop
                   artboard={renderScene.artboard}
                   backdrop={backdropOf(renderScene)}
                 />
+                {snapGuides.map((guide) =>
+                  guide.axis === "x" ? (
+                    <Line
+                      key={`snap-x-${guide.position}`}
+                      points={[guide.position, 0, guide.position, renderScene.artboard.height]}
+                      stroke={accent}
+                      strokeWidth={1 / view.zoom}
+                      listening={false}
+                    />
+                  ) : (
+                    <Line
+                      key={`snap-y-${guide.position}`}
+                      points={[0, guide.position, renderScene.artboard.width, guide.position]}
+                      stroke={accent}
+                      strokeWidth={1 / view.zoom}
+                      listening={false}
+                    />
+                  ),
+                )}
                 {selectedBounds ? (
                   <Group ref={outlineRef} listening={false}>
                     <Rect
@@ -1262,9 +1360,13 @@ export const CanvasStage = forwardRef<CanvasHandle, { onFiles: (files: File[]) =
 
         {scene.shots.length === 0 ? (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-            <div className="rounded-xl bg-card/85 px-5 py-3 text-sm text-muted-foreground shadow-sm ring-1 ring-border/70 backdrop-blur">
+            <button
+              type="button"
+              onClick={onImport}
+              className="pointer-events-auto cursor-pointer rounded-xl bg-card/85 px-5 py-3 text-sm text-muted-foreground shadow-sm ring-1 ring-border/70 backdrop-blur transition hover:text-foreground hover:ring-primary/60"
+            >
               {t("canvas.dropHint")}
-            </div>
+            </button>
           </div>
         ) : null}
 

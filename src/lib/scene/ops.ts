@@ -72,13 +72,52 @@ export function addShot(
   return shot;
 }
 
-export function reorderItem<T extends { id: string }>(items: T[], id: string, dir: -1 | 1): void {
-  const index = items.findIndex((item) => item.id === id);
+export type SceneLayer =
+  | { kind: "shot"; id: string; shot: Shot }
+  | { kind: "annotation"; id: string; annotation: Annotation };
+
+/**
+ * Bottom-to-top stacking across shots and annotations. `scene.order` wins when
+ * present; otherwise shots sit under annotations (the legacy render order), and
+ * ids missing from the order are appended on top.
+ */
+export function orderedLayers(scene: Scene): SceneLayer[] {
+  const shots = new Map(scene.shots.map((shot) => [shot.id, shot] as const));
+  const annotations = new Map(
+    scene.annotations.map((node) => [node.id, node] as const),
+  );
+  const result: SceneLayer[] = [];
+  const seen = new Set<string>();
+  const push = (id: string) => {
+    if (seen.has(id)) return;
+    seen.add(id);
+    const shot = shots.get(id);
+    if (shot) {
+      result.push({ kind: "shot", id, shot });
+      return;
+    }
+    const annotation = annotations.get(id);
+    if (annotation) result.push({ kind: "annotation", id, annotation });
+  };
+  if (Array.isArray(scene.order)) {
+    for (const id of scene.order) {
+      if (typeof id === "string") push(id);
+    }
+  }
+  for (const shot of scene.shots) push(shot.id);
+  for (const node of scene.annotations) push(node.id);
+  return result;
+}
+
+/** Moves a layer one step in the unified stack (dir 1 = forward/toward the top). */
+export function moveLayer(scene: Scene, id: string, dir: -1 | 1): void {
+  const ids = orderedLayers(scene).map((layer) => layer.id);
+  const index = ids.indexOf(id);
   if (index < 0) return;
   const next = index + dir;
-  if (next < 0 || next >= items.length) return;
-  const [item] = items.splice(index, 1);
-  items.splice(next, 0, item);
+  if (next < 0 || next >= ids.length) return;
+  [ids[index], ids[next]] = [ids[next], ids[index]];
+  scene.order = ids;
 }
 
 export function annotationBounds(ann: Annotation): { x: number; y: number; width: number; height: number } {
@@ -120,10 +159,13 @@ export function annotationBounds(ann: Annotation): { x: number; y: number; width
   }
 }
 
-export function duplicateAnnotation<T extends { id: string; x: number; y: number }>(node: T): T {
+export function duplicateAnnotation<T extends { id: string; x: number; y: number; name?: string }>(
+  node: T,
+): T {
   const copy = structuredClone(node);
   copy.id = uid();
   copy.x += 24;
   copy.y += 24;
+  if (copy.name) copy.name = `${copy.name} copy`;
   return copy;
 }

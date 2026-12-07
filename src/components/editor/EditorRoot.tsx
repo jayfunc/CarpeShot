@@ -339,6 +339,8 @@ export function EditorRoot() {
       const state = useEditor.getState();
       const meta = event.ctrlKey || event.metaKey;
       const key = event.key.toLowerCase();
+      const inTimeline =
+        event.target instanceof Element && event.target.closest("[data-timeline-root]") !== null;
       if (meta && key === "z") {
         event.preventDefault();
         if (event.shiftKey) state.redo();
@@ -356,6 +358,7 @@ export function EditorRoot() {
         return;
       }
       if (event.key === "Delete" || event.key === "Backspace") {
+        if (inTimeline) return;
         if (state.selectedId) {
           event.preventDefault();
           deleteSelected();
@@ -381,6 +384,7 @@ export function EditorRoot() {
           )
         )
           return;
+        if (inTimeline) return;
         if (!state.selectedId || !state.selectedKind || state.editingId) return;
         event.preventDefault();
         const [dx, dy] = nudge[event.key];
@@ -405,6 +409,8 @@ export function EditorRoot() {
         );
         return;
       }
+      // Leave Ctrl/Cmd/Alt combos to the browser (Ctrl+V paste, Ctrl+R reload, …).
+      if (meta || event.altKey) return;
       const shortcuts: Record<string, () => void> = {
         v: () => state.setTool("select"),
         t: () => state.setTool("text"),
@@ -415,6 +421,7 @@ export function EditorRoot() {
         b: () => state.setTool("blur"),
         x: () => state.setTool("pixelate"),
       };
+      if (inTimeline) return;
       if (shortcuts[key]) {
         event.preventDefault();
         shortcuts[key]();
@@ -552,7 +559,11 @@ export function EditorRoot() {
         />
         <main className="workspace-grid relative flex min-w-0 flex-1 flex-col">
           <div className="relative min-h-0 flex-1">
-            <CanvasStage ref={canvasRef} onFiles={importFiles} />
+            <CanvasStage
+              ref={canvasRef}
+              onFiles={importFiles}
+              onImport={() => importRef.current?.click()}
+            />
           </div>
           <TimelineBar canvasRef={canvasRef} />
         </main>

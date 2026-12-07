@@ -30,7 +30,7 @@ export function placeholderShotImage(): string {
     ctx.fillText("Your screenshot", 450, 312);
     ctx.font = '15px "Segoe UI", system-ui, sans-serif';
     ctx.fillStyle = "rgba(255,255,255,0.6)";
-    ctx.fillText("Drop or paste an image to replace this placeholder", 450, 342);
+    ctx.fillText("Drop or paste an image or video to replace this placeholder", 450, 342);
   }
   placeholderCache = canvas.toDataURL("image/png");
   return placeholderCache;

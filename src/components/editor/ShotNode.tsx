@@ -1,7 +1,7 @@
 "use client";
 
 import Konva from "konva";
-import { useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { Circle, Group, Image as KImage, Line, Rect } from "react-konva";
 import type { Shot } from "@/lib/scene/types";
 import { useImage } from "@/lib/useImage";
@@ -9,7 +9,12 @@ import { useEditor } from "@/lib/store";
 import { clamp } from "@/lib/utils";
 import { getDevice } from "@/lib/devices";
 import { getVideoEl } from "@/lib/video";
-import { hasTilt, projectQuad, renderTiltedCard } from "@/lib/perspective";
+import {
+  createTiltedCardRenderer,
+  hasTilt,
+  projectQuad,
+  registerTiltedVideoRefresher,
+} from "@/lib/perspective";
 import { DeviceChrome, DeviceOverlay } from "./DeviceChrome";
 
 function FrameChrome({ shot }: { shot: Shot }) {
@@ -122,7 +127,15 @@ function FrameChrome({ shot }: { shot: Shot }) {
   }
 }
 
-function TiltedCard({ shot, image }: { shot: Shot; image: HTMLImageElement }) {
+function TiltedCard({
+  shot,
+  image,
+  video,
+}: {
+  shot: Shot;
+  image: HTMLImageElement | null;
+  video: HTMLVideoElement | null;
+}) {
   const tilt = shot.tilt!;
   const {
     enabled: shadowEnabled,
@@ -131,10 +144,9 @@ function TiltedCard({ shot, image }: { shot: Shot; image: HTMLImageElement }) {
     offsetY: shadowOffsetY,
     offsetX: shadowOffsetX = 0,
   } = shot.shadow;
-  const rendered = useMemo(
+  const renderer = useMemo(
     () =>
-      renderTiltedCard({
-        image,
+      createTiltedCardRenderer({
         width: shot.width,
         height: shot.height,
         rotation: shot.rotation ?? 0,
@@ -150,7 +162,6 @@ function TiltedCard({ shot, image }: { shot: Shot; image: HTMLImageElement }) {
         },
       }),
     [
-      image,
       shot.width,
       shot.height,
       shot.rotation,
@@ -164,6 +175,38 @@ function TiltedCard({ shot, image }: { shot: Shot; image: HTMLImageElement }) {
       shadowOffsetX,
     ],
   );
+  const source = video ?? image;
+  const rendered = useMemo(
+    () => (source ? renderer.render(source) : null),
+    [renderer, source],
+  );
+
+  // Video keeps animating inside the warped texture; re-warp it in place while
+  // frames advance (the stage's own video loop redraws the layer each tick).
+  useEffect(() => {
+    if (!video) return;
+    let raf = 0;
+    let last = 0;
+    let lastTime = -1;
+    const tick = (now: number) => {
+      raf = requestAnimationFrame(tick);
+      if (now - last < 1000 / 30) return;
+      if (video.readyState < 2 || video.currentTime === lastTime) return;
+      last = now;
+      lastTime = video.currentTime;
+      renderer.render(video);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [video, renderer]);
+
+  // Export pauses and seeks the video outside the rAF loop, so expose a
+  // synchronous re-warp for the export pipeline.
+  useEffect(() => {
+    if (!video) return;
+    return registerTiltedVideoRefresher(shot.id, () => renderer.render(video));
+  }, [shot.id, video, renderer]);
+
   const quad = projectQuad(
     shot.width,
     shot.height,
@@ -172,6 +215,7 @@ function TiltedCard({ shot, image }: { shot: Shot; image: HTMLImageElement }) {
     tilt.ry,
   );
   const hitPoints = quad.flatMap((point) => [point.x, point.y]);
+  if (!rendered) return null;
   return (
     <Group>
       <KImage
@@ -322,8 +366,8 @@ export function ShotNode({ shot, interactive }: { shot: Shot; interactive: boole
         scaleX={shot.zoom ?? 1}
         scaleY={shot.zoom ?? 1}
       >
-      {tiltActive && image ? (
-        <TiltedCard shot={shot} image={image} />
+      {tiltActive && (videoEl || image) ? (
+        <TiltedCard shot={shot} image={image} video={videoEl} />
       ) : (
         <>
       {deviceSpec ? (

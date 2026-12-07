@@ -1,13 +1,21 @@
 "use client";
 
 import type { RefObject } from "react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import type { PointerEvent as ReactPointerEvent } from "react";
 import {
   ChevronDown,
   ChevronUp,
   ClipboardPaste,
   Copy,
   Film,
+  Layers,
   Pause,
   Play,
   Plus,
@@ -22,13 +30,30 @@ import { useI18n } from "@/lib/i18n";
 import type { MessageKey } from "@/lib/i18n";
 import {
   EASING_OPTIONS,
+  captureAnnotationValues,
+  captureShotValues,
   channelKey,
+  diffSnapshot,
+  keyframeHasElement,
+  moveTimelineKeyframe,
+  removeElementFromKeyframeAt,
   removeTimelineKeyframeAt,
-  sampleTimelineSnapshot,
   snapshotScene,
   upsertTimelineKeyframe,
 } from "@/lib/timeline";
-import type { EasingId, KeyframeEasing, TimelineKeyframe } from "@/lib/scene/types";
+import {
+  applyStaggerTiming,
+  normalizeTiming,
+} from "@/lib/scene/timing";
+import { orderedLayers } from "@/lib/scene/ops";
+import { layerLabel } from "@/lib/scene/labels";
+import type {
+  AnimSnapshot,
+  EasingId,
+  ElementTiming,
+  KeyframeEasing,
+  TimelineKeyframe,
+} from "@/lib/scene/types";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -42,6 +67,11 @@ import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import { clamp, cn, isTypingTarget } from "@/lib/utils";
 import { Input } from "@/components/ui/input";
+
+/** Playhead and keyframes share the same hundredths grid, so they never drift apart. */
+function roundTime(seconds: number): number {
+  return Math.round(seconds * 100) / 100;
+}
 
 function formatTime(seconds: number): string {
   const total = Math.max(0, Math.floor(seconds * 100 + 1e-6));
@@ -100,12 +130,37 @@ const CHANNEL_LABELS: Record<string, MessageKey> = {
   strength: "timeline.ch.strength",
 };
 
+/** Keyframes that hold an entry for this element; drives per-layer diamonds. */
+function elementKeyTimes(
+  keyframes: TimelineKeyframe[],
+  kind: "shot" | "annotation",
+  id: string,
+): number[] {
+  return keyframes
+    .filter((keyframe) =>
+      kind === "shot" ? keyframe.state.shots[id] : keyframe.state.annotations?.[id],
+    )
+    .map((keyframe) => keyframe.t);
+}
+
+interface TrackDrag {
+  id: string;
+  kind: "shot" | "annotation";
+  mode: "move" | "in" | "out";
+  startAt: number;
+  startIn: number;
+  startOut: number;
+}
+
 export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle | null> }) {
   const { t } = useI18n();
   const scene = useEditor((s) => s.scene);
   const update = useEditor((s) => s.update);
   const selectedId = useEditor((s) => s.selectedId);
   const selectedKind = useEditor((s) => s.selectedKind);
+  const select = useEditor((s) => s.select);
+  const beginGesture = useEditor((s) => s.beginGesture);
+  const endGesture = useEditor((s) => s.endGesture);
   const timeline = scene.timeline;
   const duration = timeline?.duration ?? 5;
   const keyframes = timeline?.keyframes ?? [];
@@ -122,13 +177,29 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
   } | null>(null);
   const [hasCopiedKeyframe, setHasCopiedKeyframe] = useState(false);
   const [ready, setReady] = useState(false);
+  const [keyDragPreview, setKeyDragPreview] = useState<{ from: number; to: number } | null>(null);
 
   const thumbsRef = useRef(thumbs);
   const copiedKeyframeRef = useRef<TimelineKeyframe | null>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const lanesRef = useRef<HTMLDivElement>(null);
+  const trackDragRef = useRef<TrackDrag | null>(null);
+  const scrubRef = useRef(false);
+  const keyDragRef = useRef<{
+    from: number;
+    startX: number;
+    moved: boolean;
+    to: number;
+    snapped: boolean;
+  } | null>(null);
+  const suppressClickRef = useRef(false);
+  const activeRef = useRef(false);
+  const durationRef = useRef(duration);
 
   const autoKeyRef = useRef(autoKey);
   const timeRef = useRef(time);
   const openRef = useRef(open);
+  const playingRef = useRef(playing);
 
   useEffect(() => {
     autoKeyRef.current = autoKey;
@@ -142,52 +213,199 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
   useEffect(() => {
     openRef.current = open;
   }, [open]);
+  useEffect(() => {
+    playingRef.current = playing;
+  }, [playing]);
+  useEffect(() => {
+    durationRef.current = duration;
+  }, [duration]);
+
+  // Tracks whether the last interaction happened inside the timeline and keeps keyboard
+  // focus there, so arrows/Delete act on the playhead instead of the selected element.
+  useEffect(() => {
+    const onPointerDown = (event: PointerEvent) => {
+      const root = rootRef.current;
+      const inside = Boolean(
+        root && event.target instanceof Node && root.contains(event.target),
+      );
+      activeRef.current = inside;
+      if (inside) root?.focus({ preventScroll: true });
+    };
+    window.addEventListener("pointerdown", onPointerDown, true);
+    return () => window.removeEventListener("pointerdown", onPointerDown, true);
+  }, []);
 
   useEffect(() => {
     const id = requestAnimationFrame(() => setReady(true));
     return () => cancelAnimationFrame(id);
   }, []);
 
-  // Anything editable from the properties panel becomes a keyframe at the playhead.
+  // Auto-key writes only the channels that changed, so elements stay independent.
   useEffect(() => {
-    let previous = JSON.stringify(snapshotScene(useEditor.getState().scene));
+    let previous = snapshotScene(useEditor.getState().scene);
     return useEditor.subscribe((state) => {
-      const current = state.scene;
-      const next = JSON.stringify(snapshotScene(current));
-      if (next === previous) return;
+      const next = snapshotScene(state.scene);
+      const patch = diffSnapshot(previous, next);
       previous = next;
+      if (!patch) return;
       if (!autoKeyRef.current) return;
-      if (!current.timeline) return;
+      if (!state.scene.timeline) return;
       if (Date.now() - getLastHistoryJumpAt() < 400) return;
-      const snapshot = snapshotScene(current);
       const at = Math.round(timeRef.current * 100) / 100;
       useEditor.getState().update(
         (s) => {
           if (!s.timeline) return;
-          s.timeline.keyframes = upsertTimelineKeyframe(s.timeline.keyframes, at, snapshot);
+          s.timeline.keyframes = upsertTimelineKeyframe(s.timeline.keyframes, at, patch);
         },
         { history: false },
       );
       const latest = useEditor.getState();
-      if (latest.previewSnapshot && latest.scene.timeline) {
-        const total = latest.scene.timeline.duration ?? 5;
-        latest.setPreviewSnapshot(
-          sampleTimelineSnapshot(
-            latest.scene.timeline,
-            total > 0 ? at / total : 0,
-            snapshotScene(latest.scene),
-          ),
-        );
+      if (latest.previewSnapshot) {
+        const total = latest.scene.timeline?.duration ?? 5;
+        canvasRef.current?.previewTimeline(total > 0 ? at / total : 0, playingRef.current);
       }
     });
-  }, []);
+  }, [canvasRef]);
 
   const progress = duration > 0 ? Math.min(1, time / duration) : 0;
+  const keyPos = (t: number) =>
+    keyDragPreview && Math.abs(t - keyDragPreview.from) <= 0.001 ? keyDragPreview.to : t;
 
   useEffect(() => {
     if (!ready || !open) return;
-    canvasRef.current?.previewTimeline(progress);
-  }, [progress, signature, ready, open, canvasRef]);
+    canvasRef.current?.previewTimeline(progress, playing);
+  }, [progress, playing, signature, ready, open, canvasRef]);
+
+  const timeAtClientX = useCallback(
+    (clientX: number) => {
+      const lane = lanesRef.current;
+      if (!lane) return 0;
+      const rect = lane.getBoundingClientRect();
+      if (rect.width <= 0) return 0;
+      return clamp(((clientX - rect.left) / rect.width) * duration, 0, duration);
+    },
+    [duration],
+  );
+
+  const patchTiming = useCallback(
+    (id: string, kind: "shot" | "annotation", patch: Partial<ElementTiming>) => {
+      update(
+        (s) => {
+          const node =
+            kind === "shot"
+              ? s.shots.find((item) => item.id === id)
+              : s.annotations.find((item) => item.id === id);
+          if (!node) return;
+          const base: ElementTiming = node.timing ?? { in: 0, out: duration };
+          node.timing = normalizeTiming({ ...base, ...patch }, duration);
+        },
+        { history: false },
+      );
+    },
+    [duration, update],
+  );
+
+  const startTrackDrag = (
+    event: ReactPointerEvent<HTMLDivElement>,
+    id: string,
+    kind: "shot" | "annotation",
+    mode: TrackDrag["mode"],
+    inPoint: number,
+    outPoint: number,
+  ) => {
+    event.stopPropagation();
+    event.preventDefault();
+    select(id, kind);
+    beginGesture();
+    trackDragRef.current = {
+      id,
+      kind,
+      mode,
+      startAt: timeAtClientX(event.clientX),
+      startIn: inPoint,
+      startOut: outPoint,
+    };
+  };
+
+  const startKeyDrag = (event: ReactPointerEvent<HTMLButtonElement>, from: number) => {
+    event.stopPropagation();
+    event.preventDefault();
+    suppressClickRef.current = false;
+    keyDragRef.current = { from, startX: event.clientX, moved: false, to: from, snapped: false };
+  };
+
+  useEffect(() => {
+    const onMove = (event: PointerEvent) => {
+      const keyDrag = keyDragRef.current;
+      if (keyDrag) {
+        if (!keyDrag.moved && Math.abs(event.clientX - keyDrag.startX) < 3) return;
+        keyDrag.moved = true;
+        suppressClickRef.current = true;
+        const raw = timeAtClientX(event.clientX);
+        const rect = lanesRef.current?.getBoundingClientRect();
+        const snapRange = rect && rect.width > 0 ? (8 / rect.width) * duration : 0;
+        const playhead = roundTime(timeRef.current);
+        keyDrag.snapped = snapRange > 0 && Math.abs(raw - playhead) <= snapRange;
+        keyDrag.to = roundTime(keyDrag.snapped ? playhead : raw);
+        setKeyDragPreview({ from: keyDrag.from, to: keyDrag.to });
+        return;
+      }
+      const drag = trackDragRef.current;
+      if (drag) {
+        const delta = timeAtClientX(event.clientX) - drag.startAt;
+        if (drag.mode === "move") {
+          const length = drag.startOut - drag.startIn;
+          const nextIn = clamp(drag.startIn + delta, 0, Math.max(0, duration - length));
+          patchTiming(drag.id, drag.kind, { in: nextIn, out: nextIn + length });
+        } else if (drag.mode === "in") {
+          patchTiming(drag.id, drag.kind, {
+            in: clamp(drag.startIn + delta, 0, drag.startOut - 0.1),
+          });
+        } else {
+          patchTiming(drag.id, drag.kind, {
+            out: clamp(drag.startOut + delta, drag.startIn + 0.1, duration),
+          });
+        }
+        return;
+      }
+      if (scrubRef.current) setTime(roundTime(timeAtClientX(event.clientX)));
+    };
+    const onUp = () => {
+      const keyDrag = keyDragRef.current;
+      if (keyDrag) {
+        keyDragRef.current = null;
+        setKeyDragPreview(null);
+        if (keyDrag.moved && Math.abs(keyDrag.to - keyDrag.from) > 0.06) {
+          update((s) => {
+            if (!s.timeline) return;
+            s.timeline.keyframes = moveTimelineKeyframe(
+              s.timeline.keyframes,
+              keyDrag.from,
+              keyDrag.to,
+            );
+          });
+          // Snapping means "put it on the playhead"; keep both on the same time.
+          if (keyDrag.snapped) setTime(keyDrag.to);
+        } else {
+          setTime(keyDrag.from);
+        }
+      }
+      if (trackDragRef.current) {
+        trackDragRef.current = null;
+        endGesture();
+      }
+      scrubRef.current = false;
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    return () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+  }, [duration, endGesture, patchTiming, timeAtClientX, update]);
+
+  const trackLayers = useMemo(() => [...orderedLayers(scene)].reverse(), [scene]);
+  const laneSpan = duration > 0 ? duration : 1;
 
   useEffect(
     () => () => {
@@ -228,7 +446,7 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
       void (async () => {
         if (!canvas || !keyframes.length) {
           setThumbs([]);
-          canvas?.previewTimeline(progress);
+          canvas?.previewTimeline(progress, playingRef.current);
           return;
         }
         const existing = new Map(thumbsRef.current.map((item) => [item.t.toFixed(2), item.data]));
@@ -249,7 +467,7 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
           items.push({ t, data });
         }
         setThumbs(items);
-        canvas.previewTimeline(progress);
+        canvas.previewTimeline(progress, playingRef.current);
       })();
     }, 280);
     return () => {
@@ -259,9 +477,20 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [signature, ready, open, duration, canvasRef]);
 
+  // Keys the selected element when there is one, so manual keyframes stay per-element.
   const commitKeyframe = (at: number) => {
-    const state = useEditor.getState();
-    const snapshot = snapshotScene(state.scene);
+    const { scene, selectedId: id, selectedKind: kind } = useEditor.getState();
+    const shot = kind === "shot" && id ? scene.shots.find((item) => item.id === id) : undefined;
+    const annotation =
+      kind === "annotation" && id ? scene.annotations.find((item) => item.id === id) : undefined;
+    let state: AnimSnapshot;
+    if (shot) {
+      state = { shots: { [shot.id]: captureShotValues(shot) } };
+    } else if (annotation) {
+      state = { shots: {}, annotations: { [annotation.id]: captureAnnotationValues(annotation) } };
+    } else {
+      state = snapshotScene(scene);
+    }
     update((s) => {
       const base = s.timeline ?? {
         duration: 5,
@@ -271,7 +500,7 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
       };
       s.timeline = {
         ...base,
-        keyframes: upsertTimelineKeyframe(base.keyframes, at, snapshot),
+        keyframes: upsertTimelineKeyframe(base.keyframes, at, state),
       };
     });
   };
@@ -292,10 +521,16 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
 
   const addKeyframe = () => {
     const at = Math.round(time * 100) / 100;
-    const exists = (timeline?.keyframes ?? []).some(
+    const frame = (timeline?.keyframes ?? []).find(
       (keyframe) => Math.abs(keyframe.t - at) <= 0.06,
     );
-    if (exists) {
+    const { selectedId: id, selectedKind: kind } = useEditor.getState();
+    const replaces = frame
+      ? id && kind
+        ? keyframeHasElement(frame, kind, id)
+        : true
+      : false;
+    if (replaces) {
       setPendingOverwrite({ time: at, source: "current" });
       return;
     }
@@ -346,9 +581,13 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
   };
 
   const deleteKeyframe = () => {
+    const { selectedId: id, selectedKind: kind } = useEditor.getState();
     update((s) => {
       if (!s.timeline) return;
-      s.timeline.keyframes = removeTimelineKeyframeAt(s.timeline.keyframes, time);
+      s.timeline.keyframes =
+        id && kind
+          ? removeElementFromKeyframeAt(s.timeline.keyframes, time, kind, id)
+          : removeTimelineKeyframeAt(s.timeline.keyframes, time);
     });
   };
 
@@ -360,16 +599,80 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
   const copyKeyframeLatest = useRef(copyKeyframe);
   const pasteKeyframeLatest = useRef(pasteKeyframe);
   const togglePlaybackLatest = useRef(togglePlayback);
+  const deleteKeyframeLatest = useRef(deleteKeyframe);
+  const addKeyframeLatest = useRef(addKeyframe);
 
   useEffect(() => {
     copyKeyframeLatest.current = copyKeyframe;
     pasteKeyframeLatest.current = pasteKeyframe;
     togglePlaybackLatest.current = togglePlayback;
+    deleteKeyframeLatest.current = deleteKeyframe;
+    addKeyframeLatest.current = addKeyframe;
   });
 
   useEffect(() => {
+    const canDeleteAtPlayhead = () => {
+      const { scene, selectedId: id, selectedKind: kind } = useEditor.getState();
+      const frames = scene.timeline?.keyframes ?? [];
+      const at = timeRef.current;
+      if (id && kind) {
+        return frames.some(
+          (keyframe) =>
+            Math.abs(keyframe.t - at) < 0.12 && keyframeHasElement(keyframe, kind, id),
+        );
+      }
+      return frames.some((keyframe) => Math.abs(keyframe.t - at) < 0.12);
+    };
+
     const onKeyDown = (event: KeyboardEvent) => {
       if (isTypingTarget(event.target)) return;
+      const inTimeline =
+        activeRef.current ||
+        (rootRef.current !== null && rootRef.current.contains(document.activeElement));
+      if (inTimeline && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        const target = event.target instanceof Element ? event.target : null;
+        if (
+          target?.closest(
+            '[role="slider"], [role="menu"], [role="menuitem"], [role="dialog"], [role="listbox"], [role="option"]',
+          )
+        )
+          return;
+        if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+          event.preventDefault();
+          if (playingRef.current) return;
+          const step = event.shiftKey ? 0.5 : 0.05;
+          const direction = event.key === "ArrowLeft" ? -1 : 1;
+          setTime((current) => {
+            // Jump to the next tick on the step grid, so 0.99 lands on 1.00 instead of 1.04.
+            const ticks = current / step;
+            const onTick = Math.abs(current - Math.round(ticks) * step) < 1e-6;
+            const next = onTick
+              ? Math.round(ticks) + direction
+              : direction > 0
+                ? Math.floor(ticks) + 1
+                : Math.ceil(ticks) - 1;
+            return roundTime(clamp(next * step, 0, durationRef.current));
+          });
+          return;
+        }
+        if (event.key === "Delete" || event.key === "Backspace") {
+          event.preventDefault();
+          if (canDeleteAtPlayhead()) deleteKeyframeLatest.current();
+          return;
+        }
+      }
+      if (event.key.toLowerCase() === "k" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        const target = event.target instanceof Element ? event.target : null;
+        if (
+          target?.closest(
+            '[role="dialog"], [role="menu"], [role="menuitem"], [role="listbox"], [role="option"]',
+          )
+        )
+          return;
+        event.preventDefault();
+        addKeyframeLatest.current();
+        return;
+      }
       if (event.key === " " || event.code === "Space") {
         if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
         const target = event.target instanceof Element ? event.target : null;
@@ -412,6 +715,16 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
   };
 
   const nearKeyframe = keyframes.some((keyframe) => Math.abs(keyframe.t - time) < 0.12);
+  const selectedKeyedAtPlayhead = Boolean(
+    selectedId &&
+      selectedKind &&
+      keyframes.some(
+        (keyframe) =>
+          Math.abs(keyframe.t - time) < 0.12 &&
+          keyframeHasElement(keyframe, selectedKind, selectedId),
+      ),
+  );
+  const canDeleteKeyframe = selectedKind ? selectedKeyedAtPlayhead : nearKeyframe;
 
   const sortedKeyframes = useMemo(
     () => [...keyframes].sort((a, b) => a.t - b.t),
@@ -449,23 +762,25 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
     if (selectedKind === "shot") {
       const start = segment.start.state.shots[selectedId];
       const end = segment.end.state.shots[selectedId];
-      if (!start || !end) return [];
+      if (!start && !end) return [];
       return SHOT_CHANNELS.flatMap((prop) => {
         const key = channelKey("shot", selectedId, prop);
         const value = overrides[key];
-        if (start[prop] === end[prop] && !value) return [];
+        const a = start?.[prop];
+        const b = end?.[prop];
+        if (a === b && !value) return [];
         return [{ key, label: CHANNEL_LABELS[prop], value }];
       });
     }
     const start = segment.start.state.annotations?.[selectedId];
     const end = segment.end.state.annotations?.[selectedId];
-    if (!start || !end) return [];
+    if (!start && !end) return [];
     return ANNOTATION_CHANNELS.flatMap((prop) => {
       const key = channelKey("annotation", selectedId, prop);
       const value = overrides[key];
-      const a = start[prop];
-      const b = end[prop];
-      const differs = typeof a === "number" && typeof b === "number" && a !== b;
+      const a = start?.[prop];
+      const b = end?.[prop];
+      const differs = a !== b && (typeof a === "number" || typeof b === "number");
       if (!differs && !value) return [];
       return [{ key, label: CHANNEL_LABELS[prop], value }];
     });
@@ -502,7 +817,12 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
   };
 
   return (
-    <div className="shrink-0 border-t border-border/70 bg-card">
+    <div
+      ref={rootRef}
+      data-timeline-root
+      tabIndex={-1}
+      className="shrink-0 border-t border-border/70 bg-card outline-none"
+    >
       <div className="flex items-center gap-2 px-3 py-2">
         <Btn
           variant="ghost"
@@ -532,14 +852,19 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
             onValueChange={(values) => setTime(values[0] ?? 0)}
           />
         </div>
-        <Btn variant="outline" className="h-8 shrink-0" onClick={addKeyframe}>
+        <Btn
+          variant="outline"
+          className="h-8 shrink-0"
+          title={t("timeline.keyframeHint")}
+          onClick={addKeyframe}
+        >
           <Plus className="h-3.5 w-3.5" />
           {t("timeline.keyframe")}
         </Btn>
         <IconBtn
           label={t("timeline.deleteKeyframe")}
           className="h-8 w-8"
-          disabled={!nearKeyframe}
+          disabled={!canDeleteKeyframe}
           onClick={deleteKeyframe}
         >
           <Trash2 className="h-4 w-4" />
@@ -581,6 +906,16 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
             <Repeat className="h-4 w-4" />
           )}
         </IconBtn>
+        <Btn
+          variant="outline"
+          className="h-8 shrink-0 text-xs"
+          title={t("timeline.staggerHint")}
+          disabled={scene.annotations.length < 2}
+          onClick={() => update((s) => applyStaggerTiming(s))}
+        >
+          <Layers className="h-3.5 w-3.5" />
+          {t("timeline.stagger")}
+        </Btn>
         <div className="flex shrink-0 items-center gap-1.5">
           <div className="w-32">
             <Segmented
@@ -782,9 +1117,162 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
                 </Popover>
               ) : null}
             </div>
-            <p className="text-[11px] text-muted-foreground/70">
+            <p className="basis-full text-[11px] text-muted-foreground/70">
               {t("timeline.hint")}
             </p>
+          </div>
+
+          <div className="overflow-hidden rounded-lg border border-border/60 bg-background/40">
+            <div className="flex items-center justify-between border-b border-border/50 px-2 py-1">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/70">
+                {t("timeline.tracks")}
+              </span>
+              <span className="text-[10px] tabular-nums text-muted-foreground/60">
+                {formatTime(time)} / {formatTime(duration)}
+              </span>
+            </div>
+            <div className="max-h-44 overflow-x-clip overflow-y-auto py-0.5">
+              <div className="flex items-center gap-2 border-b border-border/40 px-2 py-1">
+                <div className="flex w-28 shrink-0 items-center gap-1.5 text-[11px] text-muted-foreground">
+                  <Film className="h-3 w-3 shrink-0" />
+                  <span className="truncate">{t("timeline.camera")}</span>
+                </div>
+                <div
+                  ref={lanesRef}
+                  className="relative h-5 min-w-0 flex-1 cursor-pointer touch-none select-none rounded bg-muted/50"
+                  onPointerDown={(event) => {
+                    scrubRef.current = true;
+                    setTime(roundTime(timeAtClientX(event.clientX)));
+                  }}
+                >
+                  {sortedKeyframes
+                    .filter((keyframe) => keyframe.state.backdrop)
+                    .map((keyframe) => (
+                      <button
+                        key={keyframe.t}
+                        type="button"
+                        aria-label={t("timeline.frameAt", { time: formatTime(keyframe.t) })}
+                        onPointerDown={(event) => startKeyDrag(event, keyframe.t)}
+                        onClick={() => {
+                          if (suppressClickRef.current) {
+                            suppressClickRef.current = false;
+                            return;
+                          }
+                          setTime(keyframe.t);
+                        }}
+                        className="absolute top-1/2 h-2 w-2 -translate-x-1/2 -translate-y-1/2 rotate-45 cursor-ew-resize rounded-[1px] bg-primary after:absolute after:-inset-1.5 after:content-[''] hover:scale-125"
+                        style={{ left: `${(keyPos(keyframe.t) / laneSpan) * 100}%` }}
+                      />
+                    ))}
+                  <div
+                    className="pointer-events-none absolute inset-y-0 z-10 w-px bg-primary"
+                    style={{ left: `${progress * 100}%` }}
+                  />
+                </div>
+              </div>
+              {trackLayers.map((layer) => {
+                const timing =
+                  layer.kind === "shot" ? layer.shot.timing : layer.annotation.timing;
+                const startPoint = clamp(timing?.in ?? 0, 0, duration);
+                const endPoint = clamp(timing?.out ?? duration, startPoint, duration);
+                const dots = elementKeyTimes(sortedKeyframes, layer.kind, layer.id);
+                const active = selectedId === layer.id;
+                return (
+                  <div
+                    key={layer.id}
+                    className={cn(
+                      "flex items-center gap-2 border-b border-border/40 px-2 py-1 last:border-b-0",
+                      active && "bg-primary/5",
+                    )}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => select(layer.id, layer.kind)}
+                      className="flex w-28 shrink-0 items-center gap-1.5 text-left text-[11px] text-muted-foreground hover:text-foreground"
+                    >
+                      <span
+                        className={cn(
+                          "h-1.5 w-1.5 shrink-0 rounded-full",
+                          layer.kind === "shot" ? "bg-emerald-500/70" : "bg-primary/70",
+                        )}
+                      />
+                      <span className="truncate">{layerLabel(layer, t)}</span>
+                    </button>
+                    <div
+                      className="relative h-5 min-w-0 flex-1 cursor-pointer touch-none select-none rounded bg-muted/50"
+                      onPointerDown={(event) => {
+                        scrubRef.current = true;
+                        setTime(roundTime(timeAtClientX(event.clientX)));
+                      }}
+                    >
+                      <div
+                        className={cn(
+                          "absolute inset-y-0.5 overflow-hidden rounded-sm border transition-colors",
+                          timing
+                            ? "border-primary/60 bg-primary/25 hover:bg-primary/35"
+                            : "border-border bg-foreground/10 hover:bg-foreground/15",
+                        )}
+                        style={{
+                          left: `${(startPoint / laneSpan) * 100}%`,
+                          width: `${((endPoint - startPoint) / laneSpan) * 100}%`,
+                        }}
+                        onPointerDown={(event) =>
+                          startTrackDrag(event, layer.id, layer.kind, "move", startPoint, endPoint)
+                        }
+                      >
+                        <div
+                          className="absolute inset-y-0 left-0 w-1.5 cursor-ew-resize rounded-l-sm"
+                          onPointerDown={(event) =>
+                            startTrackDrag(event, layer.id, layer.kind, "in", startPoint, endPoint)
+                          }
+                        />
+                        <div
+                          className="absolute inset-y-0 right-0 w-1.5 cursor-ew-resize rounded-r-sm"
+                          onPointerDown={(event) =>
+                            startTrackDrag(event, layer.id, layer.kind, "out", startPoint, endPoint)
+                          }
+                        />
+                        {timing?.enter || timing?.exit ? (
+                          <span className="pointer-events-none absolute inset-0 flex items-center justify-between px-2 text-[8px] font-medium uppercase tracking-wide text-primary/80">
+                            <span>
+                              {timing.enter
+                                ? t(`timing.preset.${timing.enter}` as MessageKey)
+                                : ""}
+                            </span>
+                            <span>
+                              {timing.exit
+                                ? t(`timing.preset.${timing.exit}` as MessageKey)
+                                : ""}
+                            </span>
+                          </span>
+                        ) : null}
+                      </div>
+                      {dots.map((dot) => (
+                        <button
+                          key={dot}
+                          type="button"
+                          aria-label={t("timeline.frameAt", { time: formatTime(dot) })}
+                          onPointerDown={(event) => startKeyDrag(event, dot)}
+                          onClick={() => {
+                            if (suppressClickRef.current) {
+                              suppressClickRef.current = false;
+                              return;
+                            }
+                            setTime(dot);
+                          }}
+                          className="absolute top-1/2 h-2 w-2 -translate-x-1/2 -translate-y-1/2 rotate-45 cursor-ew-resize rounded-[1px] bg-primary after:absolute after:-inset-1.5 after:content-[''] hover:scale-125"
+                          style={{ left: `${(keyPos(dot) / laneSpan) * 100}%` }}
+                        />
+                      ))}
+                      <div
+                        className="pointer-events-none absolute inset-y-0 z-10 w-px bg-primary"
+                        style={{ left: `${progress * 100}%` }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </div>
 
           <div className="flex items-end gap-2 overflow-x-auto pb-1">

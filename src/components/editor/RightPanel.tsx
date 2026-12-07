@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useI18n } from "@/lib/i18n";
 import type { MessageKey } from "@/lib/i18n";
 import type { PointerEvent as ReactPointerEvent } from "react";
@@ -13,6 +13,7 @@ import {
   Code2,
   Eye,
   EyeOff,
+  Frame,
   Grid3X3,
   Image as ImageIcon,
   Layers,
@@ -40,15 +41,20 @@ import {
   SOLID_PRESETS,
   backdropOf,
 } from "@/lib/scene/defaults";
-import { fitShots, reorderItem, resizeArtboard } from "@/lib/scene/ops";
+import { fitShots, moveLayer, orderedLayers, resizeArtboard } from "@/lib/scene/ops";
+import type { SceneLayer } from "@/lib/scene/ops";
+import { annotationContentLabel, layerLabel } from "@/lib/scene/labels";
 import type {
   Annotation,
   BackdropSettings,
   Background,
+  ElementTiming,
+  EnterExitPreset,
   FrameKind,
   PatternId,
   Shot,
 } from "@/lib/scene/types";
+import { normalizeTiming, PRESET_OPTIONS, round2 } from "@/lib/scene/timing";
 import { applyDeviceShape, getDevice } from "@/lib/devices";
 import { CODE_THEME_OPTIONS, themeIdOf } from "@/lib/code";
 import { CODE_FONTS, TEXT_FONTS, fontIdOf, fontStack } from "@/lib/fonts";
@@ -56,7 +62,9 @@ import { SHADOW_OVERLAYS, shadowOverlayDataUrl } from "@/lib/backdrop";
 import { MESH_PRESETS, meshCss } from "@/lib/mesh";
 import { paletteGradient, paletteRandomPair } from "@/lib/palette";
 import { DeviceDialog } from "./DeviceDialog";
-import { clamp, cn, fileToDataUrl, imageSize } from "@/lib/utils";
+import { clamp, cn, baseName, fileToDataUrl, imageSize } from "@/lib/utils";
+import { toast } from "sonner";
+import { loadVideoInfo } from "@/lib/video";
 
 function NumberField({
   label,
@@ -197,6 +205,158 @@ function TiltPad({
   );
 }
 
+function SecondsField({
+  label,
+  value,
+  onCommit,
+}: {
+  label: string;
+  value: number;
+  onCommit: (value: number) => void;
+}) {
+  return (
+    <label className="min-w-0 flex-1">
+      <span className="mb-1 block text-[11px] text-muted-foreground/70">{label}</span>
+      <div className="relative">
+        <Input
+          key={`${label}:${value}`}
+          defaultValue={String(value)}
+          inputMode="decimal"
+          className="h-8 pr-5 text-xs tabular-nums"
+          onBlur={(event) => {
+            const parsed = Number(event.target.value);
+            if (Number.isFinite(parsed)) onCommit(parsed);
+            else event.target.value = String(value);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") (event.target as HTMLInputElement).blur();
+          }}
+        />
+        <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[10px] text-muted-foreground">
+          s
+        </span>
+      </div>
+    </label>
+  );
+}
+
+function TimingSection({
+  timing,
+  duration,
+  onPatch,
+}: {
+  timing: ElementTiming | undefined;
+  duration: number;
+  onPatch: (timing: ElementTiming | undefined) => void;
+}) {
+  const { t } = useI18n();
+  const commit = (patch: Partial<ElementTiming>) => {
+    const base: ElementTiming = timing ?? { in: 0, out: duration };
+    onPatch(normalizeTiming({ ...base, ...patch }, duration));
+  };
+  const setPreset = (side: "enter" | "exit", value: string) => {
+    if (!timing && value === "none") return;
+    const next = value === "none" ? undefined : (value as EnterExitPreset);
+    commit(side === "enter" ? { enter: next } : { exit: next });
+  };
+  const presetOptions = [
+    { value: "none", label: t("timing.preset.none") },
+    ...PRESET_OPTIONS.map((preset) => ({
+      value: preset,
+      label: t(`timing.preset.${preset}` as MessageKey),
+    })),
+  ];
+  return (
+    <PanelSection
+      title={t("timing.title")}
+      action={
+        timing ? (
+          <Btn
+            variant="ghost"
+            className="h-6 px-1.5 text-[11px]"
+            onClick={() => onPatch(undefined)}
+          >
+            {t("timing.reset")}
+          </Btn>
+        ) : undefined
+      }
+    >
+      <div className="flex items-end gap-2">
+        <SecondsField
+          label={t("timing.in")}
+          value={round2(timing?.in ?? 0)}
+          onCommit={(value) => commit({ in: value })}
+        />
+        <SecondsField
+          label={t("timing.out")}
+          value={round2(timing?.out ?? duration)}
+          onCommit={(value) => commit({ out: value })}
+        />
+      </div>
+      <div className="mt-3 space-y-2">
+        <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/70">
+          {t("timing.enter")}
+        </div>
+        <Segmented
+          columns={6}
+          size="sm"
+          value={timing?.enter ?? "none"}
+          options={presetOptions}
+          onChange={(value) => setPreset("enter", value)}
+        />
+        <div className="pt-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/70">
+          {t("timing.exit")}
+        </div>
+        <Segmented
+          columns={6}
+          size="sm"
+          value={timing?.exit ?? "none"}
+          options={presetOptions}
+          onChange={(value) => setPreset("exit", value)}
+        />
+      </div>
+      <p className="mt-3 text-[11px] leading-relaxed text-muted-foreground/70">
+        {t("timing.hint")}
+      </p>
+    </PanelSection>
+  );
+}
+
+function LayerRenameInput({
+  defaultValue,
+  onDone,
+}: {
+  defaultValue: string;
+  onDone: (value: string | null) => void;
+}) {
+  const cancelled = useRef(false);
+  return (
+    <Input
+      autoFocus
+      defaultValue={defaultValue}
+      className="h-6 min-w-0 flex-1 px-1.5 text-xs"
+      onFocus={(event) => event.currentTarget.select()}
+      onBlur={(event) => {
+        const value = event.currentTarget.value;
+        if (cancelled.current) {
+          cancelled.current = false;
+          onDone(null);
+          return;
+        }
+        onDone(value);
+      }}
+      onKeyDown={(event) => {
+        event.stopPropagation();
+        if (event.key === "Enter") event.currentTarget.blur();
+        if (event.key === "Escape") {
+          cancelled.current = true;
+          event.currentTarget.blur();
+        }
+      }}
+    />
+  );
+}
+
 export function RightPanel() {
   const { t } = useI18n();
   const scene = useEditor((s) => s.scene);
@@ -208,8 +368,10 @@ export function RightPanel() {
   const endGesture = useEditor((s) => s.endGesture);
   const [tab, setTab] = useState<"design" | "layers">("design");
   const [deviceOpen, setDeviceOpen] = useState(false);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
   const bgInputRef = useRef<HTMLInputElement>(null);
   const replaceInputRef = useRef<HTMLInputElement>(null);
+  const designScrollRef = useRef<HTMLDivElement>(null);
 
   const artboard = scene.artboard;
   const backdrop = backdropOf(scene);
@@ -236,6 +398,14 @@ export function RightPanel() {
     selectedKind === "annotation"
       ? scene.annotations.find((node) => node.id === selectedId)
       : undefined;
+
+  // The panel swaps between canvas and element properties; start each context at the top.
+  const panelTarget = selectedShot?.id ?? selectedAnnotation?.id ?? "canvas";
+  useEffect(() => {
+    designScrollRef.current?.scrollTo({ top: 0 });
+  }, [panelTarget]);
+
+  const layers = orderedLayers(scene);
 
   const setBackground = (background: Background, history = true) => {
     update((s) => {
@@ -307,6 +477,25 @@ export function RightPanel() {
     }, { history });
   };
 
+  const commitLayerRename = (layer: SceneLayer, raw: string | null) => {
+    setRenamingId(null);
+    if (raw === null) return;
+    const value = raw.trim();
+    if (layer.kind === "shot") {
+      if (!value || value === layer.shot.name) return;
+      patchShot(layer.shot.id, { name: value });
+      return;
+    }
+    const node = layer.annotation;
+    const nextName =
+      value && value !== annotationContentLabel(node, t) ? value : undefined;
+    if ((node.name ?? undefined) === nextName) return;
+    update((s) => {
+      const target = s.annotations.find((item) => item.id === node.id);
+      if (target) target.name = nextName;
+    });
+  };
+
   return (
     <aside className="flex h-full w-[320px] shrink-0 flex-col border-l border-border/70 bg-card">
       <Tabs
@@ -327,7 +516,13 @@ export function RightPanel() {
           </TabsList>
         </div>
 
-        <TabsContent value="design" className="m-0 min-h-0 flex-1 overflow-y-auto">
+        <TabsContent
+          value="design"
+          ref={designScrollRef}
+          className="m-0 min-h-0 flex-1 overflow-y-auto"
+        >
+          {!selectedShot && !selectedAnnotation ? (
+            <>
             <PanelSection title={t("panel.canvas")}>
               <div className="grid grid-cols-3 gap-1.5">
                 {ASPECT_PRESETS.map((preset) => {
@@ -827,6 +1022,8 @@ export function RightPanel() {
                 ) : null}
               </div>
             </PanelSection>
+            </>
+          ) : null}
 
             {selectedShot ? (
               <PanelSection
@@ -1007,7 +1204,7 @@ export function RightPanel() {
                     suffix="%"
                     onChange={(value) => patchShot(selectedShot.id, { opacity: value / 100 }, false)}
                   />
-                  {!selectedShot.device && !selectedShot.video ? (
+                  {!selectedShot.device ? (
                     <>
                       <TiltPad
                         rx={selectedShot.tilt?.rx ?? 0}
@@ -1225,7 +1422,7 @@ export function RightPanel() {
                       className="h-8 flex-1 text-xs"
                       onClick={() => replaceInputRef.current?.click()}
                     >
-                      {t("shot.replaceImage")}
+                      {selectedShot.video ? t("shot.replaceVideo") : t("shot.replaceImage")}
                     </Btn>
                     <Btn
                       variant="outline"
@@ -1239,12 +1436,34 @@ export function RightPanel() {
                 <input
                   ref={replaceInputRef}
                   type="file"
-                  accept="image/*"
+                  accept={selectedShot.video ? "video/*" : "image/*"}
                   className="hidden"
                   onChange={async (event) => {
                     const file = event.target.files?.[0];
                     event.target.value = "";
                     if (!file) return;
+                    if (selectedShot.video) {
+                      if (file.size > 30 * 1024 * 1024) {
+                        toast(t("toast.videoLimited"));
+                        return;
+                      }
+                      try {
+                        const src = await fileToDataUrl(file);
+                        const info = await loadVideoInfo(src);
+                        const height = Math.round(
+                          (selectedShot.width * info.height) / Math.max(1, info.width),
+                        );
+                        patchShot(selectedShot.id, {
+                          src: info.poster,
+                          height,
+                          name: baseName(file.name),
+                          video: { src, aspect: info.width / info.height },
+                        });
+                      } catch {
+                        toast(t("toast.couldNotRead", { name: file.name }));
+                      }
+                      return;
+                    }
                     const src = await fileToDataUrl(file);
                     const natural = await imageSize(src);
                     const height = Math.round(
@@ -1254,6 +1473,14 @@ export function RightPanel() {
                   }}
                 />
               </PanelSection>
+            ) : null}
+
+            {selectedShot ? (
+              <TimingSection
+                timing={selectedShot.timing}
+                duration={scene.timeline?.duration ?? 5}
+                onPatch={(timing) => patchShot(selectedShot.id, { timing })}
+              />
             ) : null}
 
             {selectedAnnotation ? (
@@ -1603,148 +1830,112 @@ export function RightPanel() {
                 ) : null}
               </PanelSection>
             ) : null}
+
+            {selectedAnnotation ? (
+              <TimingSection
+                timing={selectedAnnotation.timing}
+                duration={scene.timeline?.duration ?? 5}
+                onPatch={(timing) => patchAnnotation(selectedAnnotation.id, { timing })}
+              />
+            ) : null}
         </TabsContent>
 
         <TabsContent value="layers" className="m-0 min-h-0 flex-1 overflow-y-auto">
           <div className="py-2">
-            <PanelSection title={t("layers.screenshots")}>
-              {scene.shots.length === 0 ? (
-                <p className="text-xs text-muted-foreground/70">{t("layers.noScreenshots")}</p>
+            <ul className="pb-2">
+              <li
+                className={cn(
+                  "mx-2 flex items-center gap-1.5 rounded-lg px-1.5 py-1.5",
+                  !selectedShot && !selectedAnnotation ? "bg-primary/10" : "hover:bg-muted/60",
+                )}
+              >
+                <button
+                  type="button"
+                  className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                  onClick={() => select(null)}
+                >
+                  <Frame className="h-3.5 w-3.5 shrink-0 text-muted-foreground/70" />
+                  <span className="truncate text-xs text-foreground/90">{t("panel.canvas")}</span>
+                </button>
+              </li>
+            </ul>
+            <PanelSection title={t("tabs.layers")}>
+              {layers.length === 0 ? (
+                <p className="text-xs text-muted-foreground/70">{t("layers.empty")}</p>
               ) : (
                 <ul className="space-y-1">
-                  {[...scene.shots].reverse().map((shot) => (
-                    <li
-                      key={shot.id}
-                      className={cn(
-                        "flex items-center gap-1.5 rounded-lg px-1.5 py-1.5",
-                        selectedId === shot.id ? "bg-primary/10" : "hover:bg-muted/60",
-                      )}
-                    >
-                      <button
-                        type="button"
-                        className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                        onClick={() => select(shot.id, "shot")}
-                      >
-                        <ImageIcon className="h-3.5 w-3.5 shrink-0 text-muted-foreground/70" />
-                        <span className="truncate text-xs text-foreground/90">{shot.name}</span>
-                      </button>
-                      <IconBtn
-                        label={shot.visible ? t("common.hide") : t("common.show")}
-                        className="h-6 w-6"
-                        onClick={() => patchShot(shot.id, { visible: !shot.visible })}
-                      >
-                        {shot.visible ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
-                      </IconBtn>
-                      <IconBtn
-                        label={t("layers.bringForward")}
-                        className="h-6 w-6"
-                        onClick={() => update((s) => reorderItem(s.shots, shot.id, 1))}
-                      >
-                        <ChevronUp className="h-3.5 w-3.5" />
-                      </IconBtn>
-                      <IconBtn
-                        label={t("layers.sendBackward")}
-                        className="h-6 w-6"
-                        onClick={() => update((s) => reorderItem(s.shots, shot.id, -1))}
-                      >
-                        <ChevronDown className="h-3.5 w-3.5" />
-                      </IconBtn>
-                      <IconBtn
-                        label={t("common.delete")}
-                        className="h-6 w-6 hover:text-destructive"
-                        onClick={() => {
-                          update((s) => {
-                            s.shots = s.shots.filter((item) => item.id !== shot.id);
-                          });
-                          if (selectedId === shot.id) select(null);
-                        }}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </IconBtn>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </PanelSection>
-
-            <PanelSection title={t("layers.annotations")}>
-              {scene.annotations.length === 0 ? (
-                <p className="text-xs text-muted-foreground/70">{t("layers.noAnnotations")}</p>
-              ) : (
-                <ul className="space-y-1">
-                  {[...scene.annotations].reverse().map((node) => {
-                    const Icon =
-                      node.type === "text"
-                        ? TypeIcon
-                        : node.type === "code"
-                          ? Code2
-                          : node.type === "social"
-                            ? MessageSquare
-                            : node.type === "rect"
-                              ? Square
-                              : node.type === "ellipse"
-                                ? Circle
-                                : node.type === "arrow"
-                                  ? ArrowUpRight
-                                  : node.type === "draw"
-                                    ? Pencil
-                                    : node.mode === "blur"
-                                      ? Blend
-                                      : Grid3X3;
-                    const shapeLabels: Record<string, string> = {
-                      rect: t("layers.rect"),
-                      ellipse: t("layers.ellipse"),
-                      arrow: t("layers.arrow"),
-                      draw: t("layers.draw"),
-                    };
-                    const label =
-                      node.type === "text"
-                        ? node.text.slice(0, 24) || t("layers.renameText")
-                        : node.type === "code"
-                          ? t("layers.codeLabel", { language: node.language })
-                          : node.type === "social"
-                            ? t(node.platform === "x" ? "layers.postX" : "layers.postBluesky")
-                            : node.type === "redaction"
-                              ? t(node.mode === "blur" ? "layers.blurRegion" : "layers.pixelateRegion")
-                              : shapeLabels[node.type] ?? t("annotation.shape");
+                  {[...layers].reverse().map((layer) => {
+                    const shot = layer.kind === "shot" ? layer.shot : undefined;
+                    const node = layer.kind === "annotation" ? layer.annotation : undefined;
+                    const label = layerLabel(layer, t);
+                    const visible = shot ? shot.visible : node ? node.visible !== false : true;
+                    let Icon = ImageIcon;
+                    if (node) {
+                      Icon =
+                        node.type === "text"
+                          ? TypeIcon
+                          : node.type === "code"
+                            ? Code2
+                            : node.type === "social"
+                              ? MessageSquare
+                              : node.type === "rect"
+                                ? Square
+                                : node.type === "ellipse"
+                                  ? Circle
+                                  : node.type === "arrow"
+                                    ? ArrowUpRight
+                                    : node.type === "draw"
+                                      ? Pencil
+                                      : node.mode === "blur"
+                                        ? Blend
+                                        : Grid3X3;
+                    }
                     return (
                       <li
-                        key={node.id}
+                        key={layer.id}
                         className={cn(
                           "flex items-center gap-1.5 rounded-lg px-1.5 py-1.5",
-                          selectedId === node.id ? "bg-primary/10" : "hover:bg-muted/60",
+                          selectedId === layer.id ? "bg-primary/10" : "hover:bg-muted/60",
                         )}
                       >
-                        <button
-                          type="button"
-                          className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                          onClick={() => select(node.id, "annotation")}
-                        >
-                          <Icon className="h-3.5 w-3.5 shrink-0 text-muted-foreground/70" />
-                          <span className="truncate text-xs text-foreground/90">{label}</span>
-                        </button>
+                        {renamingId === layer.id ? (
+                          <LayerRenameInput
+                            defaultValue={label}
+                            onDone={(value) => commitLayerRename(layer, value)}
+                          />
+                        ) : (
+                          <button
+                            type="button"
+                            className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                            title={t("layers.renameHint")}
+                            onClick={() => select(layer.id, layer.kind)}
+                            onDoubleClick={() => setRenamingId(layer.id)}
+                          >
+                            <Icon className="h-3.5 w-3.5 shrink-0 text-muted-foreground/70" />
+                            <span className="truncate text-xs text-foreground/90">{label}</span>
+                          </button>
+                        )}
                         <IconBtn
-                          label={node.visible === false ? t("common.show") : t("common.hide")}
+                          label={visible ? t("common.hide") : t("common.show")}
                           className="h-6 w-6"
-                          onClick={() => patchAnnotation(node.id, { visible: node.visible === false })}
+                          onClick={() => {
+                            if (shot) patchShot(shot.id, { visible: !shot.visible });
+                            else if (node) patchAnnotation(node.id, { visible: node.visible === false });
+                          }}
                         >
-                          {node.visible === false ? (
-                            <EyeOff className="h-3.5 w-3.5" />
-                          ) : (
-                            <Eye className="h-3.5 w-3.5" />
-                          )}
+                          {visible ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
                         </IconBtn>
                         <IconBtn
                           label={t("layers.bringForward")}
                           className="h-6 w-6"
-                          onClick={() => update((s) => reorderItem(s.annotations, node.id, 1))}
+                          onClick={() => update((s) => moveLayer(s, layer.id, 1))}
                         >
                           <ChevronUp className="h-3.5 w-3.5" />
                         </IconBtn>
                         <IconBtn
                           label={t("layers.sendBackward")}
                           className="h-6 w-6"
-                          onClick={() => update((s) => reorderItem(s.annotations, node.id, -1))}
+                          onClick={() => update((s) => moveLayer(s, layer.id, -1))}
                         >
                           <ChevronDown className="h-3.5 w-3.5" />
                         </IconBtn>
@@ -1753,9 +1944,10 @@ export function RightPanel() {
                           className="h-6 w-6 hover:text-destructive"
                           onClick={() => {
                             update((s) => {
-                              s.annotations = s.annotations.filter((item) => item.id !== node.id);
+                              s.shots = s.shots.filter((item) => item.id !== layer.id);
+                              s.annotations = s.annotations.filter((item) => item.id !== layer.id);
                             });
-                            if (selectedId === node.id) select(null);
+                            if (selectedId === layer.id) select(null);
                           }}
                         >
                           <Trash2 className="h-3.5 w-3.5" />

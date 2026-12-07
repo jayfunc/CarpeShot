@@ -69,6 +69,18 @@ export interface BackdropSettings {
 
 export type EasingId = "linear" | "easeIn" | "easeOut" | "smooth" | "back";
 
+export type EnterExitPreset = "fade" | "rise" | "drop" | "left" | "right";
+
+/** Clip-like visibility window for an element, in scene seconds. */
+export interface ElementTiming {
+  in: number;
+  out: number;
+  enter?: EnterExitPreset;
+  exit?: EnterExitPreset;
+  enterDuration?: number;
+  exitDuration?: number;
+}
+
 export interface ShotAnimValues {
   x: number;
   y: number;
@@ -125,6 +137,7 @@ export interface KeyframeEasing {
 
 export interface TimelineKeyframe {
   t: number;
+  /** Sparse at runtime: only changed channels are stored; missing ones inherit the static value. */
   state: AnimSnapshot;
   out?: KeyframeEasing;
 }
@@ -155,16 +168,20 @@ export interface Shot {
   tilt?: { rx: number; ry: number };
   zoom?: number;
   video?: { src: string; aspect?: number };
+  timing?: ElementTiming;
 }
 
 interface NodeBase {
   id: string;
+  /** Custom layer name; falls back to a label derived from the content. */
+  name?: string;
   x: number;
   y: number;
   rotation?: number;
   tilt?: { rx: number; ry: number };
   visible?: boolean;
   opacity?: number;
+  timing?: ElementTiming;
 }
 
 export interface TextNode extends NodeBase {
@@ -278,6 +295,8 @@ export interface Scene {
   artboard: Artboard;
   shots: Shot[];
   annotations: Annotation[];
+  /** Unified bottom-to-top stacking order of shot/annotation ids. Missing ids fall back to shots-then-annotations. */
+  order?: string[];
   backdrop?: BackdropSettings;
   timeline?: SceneTimeline;
 }
