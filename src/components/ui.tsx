@@ -1,6 +1,6 @@
 "use client";
 
-import type { ButtonHTMLAttributes, ReactNode } from "react";
+import { useId, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { Diamond } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { Button } from "@/components/ui/button";
@@ -81,13 +81,14 @@ export function PanelSection({
   children: ReactNode;
   action?: ReactNode;
 }) {
+  const titleId = useId();
   return (
-    <section className="border-b border-border/60 px-4 py-4 last:border-b-0">
-      <div className="mb-2.5 flex items-center justify-between">
-        <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground/70">{title}</h3>
+    <section aria-labelledby={titleId} className="relative isolate rounded-xl bg-card ring-1 ring-inset ring-border/60">
+      <div className="sticky top-0 z-10 flex min-h-10 items-center justify-between gap-2 rounded-t-xl bg-muted px-3 py-2">
+        <h2 id={titleId} className="text-xs font-semibold text-foreground">{title}</h2>
         {action}
       </div>
-      {children}
+      <div className="p-3">{children}</div>
     </section>
   );
 }

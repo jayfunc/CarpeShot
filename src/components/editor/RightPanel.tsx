@@ -19,6 +19,7 @@ import {
   Layers,
   MessageSquare,
   Pencil,
+  Pipette,
   SlidersHorizontal,
   Sparkles,
   Square,
@@ -62,6 +63,7 @@ import { CODE_FONTS, TEXT_FONTS, fontIdOf, fontStack } from "@/lib/fonts";
 import { SHADOW_OVERLAYS, shadowOverlayDataUrl } from "@/lib/backdrop";
 import { MESH_PRESETS, meshCss } from "@/lib/mesh";
 import { paletteGradient, paletteRandomPair } from "@/lib/palette";
+import { extractFramePalette } from "@/lib/framePalette";
 import { DeviceDialog } from "./DeviceDialog";
 import { clamp, cn, baseName, fileToDataUrl, imageSize } from "@/lib/utils";
 import { toast } from "sonner";
@@ -295,9 +297,9 @@ function TimingSection({
         />
       </div>
       <div className="mt-3 space-y-2">
-        <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/70">
+        <h3 className="text-[11px] font-medium text-muted-foreground">
           {t("timing.enter")}
-        </div>
+        </h3>
         <Segmented
           columns={6}
           size="sm"
@@ -305,9 +307,9 @@ function TimingSection({
           options={presetOptions}
           onChange={(value) => setPreset("enter", value)}
         />
-        <div className="pt-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/70">
+        <h3 className="pt-3 text-[11px] font-medium text-muted-foreground">
           {t("timing.exit")}
-        </div>
+        </h3>
         <Segmented
           columns={6}
           size="sm"
@@ -370,6 +372,8 @@ export function RightPanel() {
   const [tab, setTab] = useState<"design" | "layers">("design");
   const [deviceOpen, setDeviceOpen] = useState(false);
   const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [framePick, setFramePick] = useState<{ key: string; colors: string[] } | null>(null);
+  const [pickingFrame, setPickingFrame] = useState(false);
   const bgInputRef = useRef<HTMLInputElement>(null);
   const replaceInputRef = useRef<HTMLInputElement>(null);
   const designScrollRef = useRef<HTMLDivElement>(null);
@@ -380,6 +384,12 @@ export function RightPanel() {
     selectedKind === "shot" ? scene.shots.find((shot) => shot.id === selectedId) : undefined;
   const selectedDevice = selectedShot ? getDevice(selectedShot.device?.id) : undefined;
   const palette = useEditor((s) => s.palette);
+  const sceneEpoch = useEditor((s) => s.sceneEpoch);
+  const shotsKey =
+    sceneEpoch + ":" + scene.shots.map((shot) => `${shot.id}:${shot.src.slice(-16)}`).join("|");
+  // A pick belongs to the shot set it was sampled from; dropping that set drops the pick.
+  const framePalette = framePick?.key === shotsKey ? framePick.colors : [];
+  const displayPalette = framePalette.length ? framePalette : palette;
   const shadowMode = !selectedShot?.shadow.enabled
     ? "none"
     : selectedShot.shadow.blur >= 45
@@ -424,9 +434,27 @@ export function RightPanel() {
   };
 
   const applyAutoBackground = () => {
-    if (!palette.length) return;
-    const pair = paletteGradient(palette);
+    const colors = framePalette.length ? framePalette : palette;
+    if (!colors.length) return;
+    const pair = paletteGradient(colors);
     setBackground({ type: "gradient", from: pair.from, to: pair.to, angle: 135 });
+  };
+
+  const pickFramePalette = async () => {
+    const state = useEditor.getState();
+    setPickingFrame(true);
+    try {
+      const colors = await extractFramePalette(state.scene, state.previewTime ?? 0);
+      if (colors.length) {
+        setFramePick({ key: shotsKey, colors });
+      } else {
+        toast(t("panel.framePaletteEmpty"));
+      }
+    } catch {
+      toast(t("panel.framePaletteEmpty"));
+    } finally {
+      setPickingFrame(false);
+    }
   };
 
   const shuffleBackground = () => {
@@ -520,8 +548,9 @@ export function RightPanel() {
         <TabsContent
           value="design"
           ref={designScrollRef}
-          className="m-0 min-h-0 flex-1 overflow-y-auto"
+          className="m-0 min-h-0 flex-1 overflow-y-auto scroll-pt-12 bg-background px-2"
         >
+          <div className="space-y-3 py-2">
           {!selectedShot && !selectedAnnotation ? (
             <>
             <PanelSection title={t("panel.canvas")}>
@@ -615,45 +644,65 @@ export function RightPanel() {
                 </div>
               }
             >
-              {palette.length ? (
-                <div className="mb-3 space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/70">
-                      {t("panel.autoPalette")}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={applyAutoBackground}
-                      className="flex items-center gap-1 text-[11px] font-medium text-primary hover:text-primary"
-                    >
-                      <Sparkles className="h-3 w-3" />
-                      {t("panel.applyPalette")}
-                    </button>
+              {scene.shots.length ? (
+                <div className="mb-5 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="shrink-0 text-[11px] font-medium text-muted-foreground">
+                      {t("panel.framePalette")}
+                    </h3>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={pickFramePalette}
+                        disabled={pickingFrame}
+                        className="flex items-center gap-1 text-[11px] font-medium text-muted-foreground hover:text-foreground disabled:opacity-50"
+                      >
+                        <Pipette className="h-3 w-3" />
+                        {pickingFrame ? t("panel.pickingFrame") : t("panel.pickFrame")}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={applyAutoBackground}
+                        disabled={!displayPalette.length}
+                        className="flex items-center gap-1 text-[11px] font-medium text-primary hover:text-primary disabled:opacity-50"
+                      >
+                        <Sparkles className="h-3 w-3" />
+                        {t("panel.applyPalette")}
+                      </button>
+                    </div>
                   </div>
-                  <div className="flex gap-1.5">
-                    {palette.map((color) => (
-                      <Tooltip key={color}>
-                        <TooltipTrigger asChild>
-                          <button
-                            type="button"
-                            aria-label={t("panel.useColor", { color })}
-                            onClick={() => setBackground({ type: "solid", color })}
-                            className={cn(
-                              "h-8 flex-1 rounded-lg border transition-[border-color,box-shadow] duration-150",
-                              artboard.background.type === "solid" &&
-                                artboard.background.color === color
-                                ? "border-primary ring-2 ring-primary/25"
-                                : "border-border hover:border-foreground/20",
-                            )}
-                            style={{ backgroundColor: color }}
-                          />
-                        </TooltipTrigger>
-                        <TooltipContent>{t("panel.useColor", { color })}</TooltipContent>
-                      </Tooltip>
-                    ))}
-                  </div>
+                  {displayPalette.length ? (
+                    <div className="flex gap-1.5">
+                      {displayPalette.map((color) => (
+                        <Tooltip key={color}>
+                          <TooltipTrigger asChild>
+                            <button
+                              type="button"
+                              aria-label={t("panel.useColor", { color })}
+                              onClick={() => setBackground({ type: "solid", color })}
+                              className={cn(
+                                "h-8 flex-1 rounded-lg border transition-[border-color,box-shadow] duration-150",
+                                artboard.background.type === "solid" &&
+                                  artboard.background.color === color
+                                  ? "border-primary ring-2 ring-primary/25"
+                                  : "border-border hover:border-foreground/20",
+                              )}
+                              style={{ backgroundColor: color }}
+                            />
+                          </TooltipTrigger>
+                          <TooltipContent>{t("panel.useColor", { color })}</TooltipContent>
+                        </Tooltip>
+                      ))}
+                    </div>
+                  ) : null}
+                  <p className="text-[10px] leading-relaxed text-muted-foreground/60">
+                    {t("panel.framePaletteHint")}
+                  </p>
                 </div>
               ) : null}
+              <h3 className="mb-2 text-[11px] font-medium text-muted-foreground">
+                {t("panel.backgroundType")}
+              </h3>
               <Segmented
                 columns={3}
                 size="sm"
@@ -830,9 +879,9 @@ export function RightPanel() {
 
             <PanelSection title={t("panel.backdrop")}>
               <div className="space-y-3">
-                <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/70">
+                <h3 className="text-[11px] font-medium text-muted-foreground">
                   {t("panel.effects")}
-                </div>
+                </h3>
                 <SliderRow
                   label={t("panel.blur")}
                     animatable
@@ -880,6 +929,9 @@ export function RightPanel() {
                   suffix="%"
                   onChange={(value) => updateBackdrop({ vignette: value / 100 })}
                 />
+                <h3 className="pt-2 text-[11px] font-medium text-muted-foreground">
+                  {t("panel.pattern")}
+                </h3>
                 <Segmented
                   columns={3}
                   size="sm"
@@ -957,9 +1009,9 @@ export function RightPanel() {
                   checked={backdrop.parallax}
                   onChange={(parallax) => updateBackdrop({ parallax })}
                 />
-                <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/70">
+                <h3 className="pt-2 text-[11px] font-medium text-muted-foreground">
                   {t("panel.shadowOverlay")}
-                </div>
+                </h3>
                 <div className="grid grid-cols-3 gap-1.5">
                   {SHADOW_OVERLAYS.filter((preset) => preset.id !== "none").map((preset) => {
                     const active = backdrop.shadowOverlayId === preset.id;
@@ -1135,10 +1187,10 @@ export function RightPanel() {
                     {t("shot.videoNote")}
                   </div>
                 ) : null}
-                <div className="mt-3 space-y-2">
-                  <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/70">
+                <div className="mt-5 space-y-2">
+                  <h3 className="text-[11px] font-medium text-muted-foreground">
                     {t("shot.border")}
-                  </div>
+                  </h3>
                   <Segmented
                     columns={3}
                     size="sm"
@@ -1840,9 +1892,10 @@ export function RightPanel() {
                 onPatch={(timing) => patchAnnotation(selectedAnnotation.id, { timing })}
               />
             ) : null}
+          </div>
         </TabsContent>
 
-        <TabsContent value="layers" className="m-0 min-h-0 flex-1 overflow-y-auto">
+        <TabsContent value="layers" className="m-0 min-h-0 flex-1 overflow-y-auto scroll-pt-12 bg-background px-2">
           <div className="py-2">
             <ul className="pb-2">
               <li

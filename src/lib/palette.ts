@@ -9,12 +9,12 @@ function dist2(a: RGB, b: RGB): number {
   return dr * dr + dg * dg + db * db;
 }
 
-function toHex([r, g, b]: RGB): string {
+export function toHex([r, g, b]: RGB): string {
   const clamp = (value: number) => Math.min(255, Math.max(0, Math.round(value)));
   return `#${((clamp(r) << 16) | (clamp(g) << 8) | clamp(b)).toString(16).padStart(6, "0")}`;
 }
 
-function parseHex(hex: string): RGB {
+export function parseHex(hex: string): RGB {
   const value = hex.replace("#", "");
   return [
     parseInt(value.slice(0, 2), 16),
@@ -283,7 +283,7 @@ function hashKey(input: string): string {
 
 const paletteImageCache = new Map<string, Promise<HTMLImageElement>>();
 
-function loadPaletteImage(src: string): Promise<HTMLImageElement> {
+export function loadPaletteImage(src: string): Promise<HTMLImageElement> {
   let pending = paletteImageCache.get(src);
   if (!pending) {
     pending = new Promise((resolve, reject) => {

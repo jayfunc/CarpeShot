@@ -3,6 +3,7 @@ import type {
   Annotation,
   AnnotationAnimValues,
   BackdropAnimValues,
+  Background,
   EasingId,
   KeyframeEasing,
   Scene,
@@ -12,6 +13,7 @@ import type {
   TimelineKeyframe,
 } from "./scene/types";
 import { DEFAULT_BACKDROP } from "./scene/defaults";
+import { parseHex, toHex } from "./palette";
 
 export const EASING_OPTIONS: Array<{ id: EasingId; label: string }> = [
   { id: "linear", label: "Linear" },
@@ -75,6 +77,31 @@ export function captureAnnotationValues(annotation: Annotation): AnnotationAnimV
   return values;
 }
 
+/** Gradient/solid colours as RGB channels, so sparse keyframes can carry them. */
+function backgroundChannels(background: Background): Partial<BackdropAnimValues> {
+  let from: string;
+  let to: string;
+  if (background.type === "gradient") {
+    from = background.from;
+    to = background.to;
+  } else if (background.type === "solid") {
+    from = background.color;
+    to = background.color;
+  } else {
+    return {};
+  }
+  const [fr, fg, fb] = parseHex(from);
+  const [tr, tg, tb] = parseHex(to);
+  return {
+    bgFromR: fr,
+    bgFromG: fg,
+    bgFromB: fb,
+    bgToR: tr,
+    bgToG: tg,
+    bgToB: tb,
+  };
+}
+
 export function captureBackdropValues(scene: Scene): BackdropAnimValues {
   const backdrop = { ...DEFAULT_BACKDROP, ...(scene.backdrop ?? {}) };
   return {
@@ -87,6 +114,7 @@ export function captureBackdropValues(scene: Scene): BackdropAnimValues {
     overlayOpacity: backdrop.overlayOpacity,
     noise: scene.artboard.noise,
     artboardRadius: scene.artboard.radius,
+    ...backgroundChannels(scene.artboard.background),
   };
 }
 
@@ -113,6 +141,64 @@ export function channelEasing(
   fallback: EasingId | undefined,
 ): EasingId | undefined {
   return out?.channels?.[channel] ?? out?.easing ?? fallback;
+}
+
+export interface TimelineChannelSegment {
+  key: string;
+  prop: string;
+  from: number;
+  to: number;
+  startTime: number;
+  endTime: number;
+  easing: EasingId;
+  inheritedEasing: EasingId;
+  override?: EasingId;
+}
+
+export function getTimelineChannelSegments(
+  timeline: SceneTimeline | undefined,
+  time: number,
+  base: AnimSnapshot,
+  kind: ChannelKind,
+  id: string | null,
+): TimelineChannelSegment[] {
+  const valuesOf = (state: AnimSnapshot): object | undefined =>
+    kind === "backdrop"
+      ? state.backdrop
+      : kind === "shot"
+        ? state.shots[id!]
+        : state.annotations?.[id!];
+  const props = Object.keys(valuesOf(base) ?? {});
+  const frames = [...(timeline?.keyframes ?? [])].sort((a, b) => a.t - b.t);
+  return props.flatMap((prop) => {
+    const samples = frames.flatMap((frame) => {
+      const value = (valuesOf(frame.state) as Record<string, number> | undefined)?.[prop];
+      return typeof value === "number" ? [{ frame, value }] : [];
+    });
+    if (samples.length < 2) return [];
+    let index = samples.findIndex(
+      (sample, i) => time >= sample.frame.t && time < (samples[i + 1]?.frame.t ?? -Infinity),
+    );
+    // At a channel's final key, inspect the transition that arrives there.
+    if (index < 0 && time === samples[samples.length - 1].frame.t) index = samples.length - 2;
+    if (index < 0) return [];
+    const start = samples[index];
+    const end = samples[index + 1];
+    if (start.value === end.value) return [];
+    const key = channelKey(kind, id, prop);
+    const inheritedEasing = start.frame.out?.easing ?? timeline?.easing ?? "smooth";
+    return [{
+      key,
+      prop,
+      from: start.value,
+      to: end.value,
+      startTime: start.frame.t,
+      endTime: end.frame.t,
+      easing: channelEasing(start.frame.out, key, timeline?.easing) ?? "smooth",
+      inheritedEasing,
+      override: start.frame.out?.channels?.[key],
+    }];
+  });
 }
 
 interface AnimSample<T> {
@@ -301,6 +387,32 @@ export function extendTimelineForMaterials(scene: Scene): void {
   scene.timeline = { ...base, duration: floor };
 }
 
+function rgb(
+  r: number | undefined,
+  g: number | undefined,
+  b: number | undefined,
+): [number, number, number] | null {
+  return typeof r === "number" && typeof g === "number" && typeof b === "number"
+    ? [r, g, b]
+    : null;
+}
+
+function applyBackgroundChannels(
+  background: Background,
+  from: [number | undefined, number | undefined, number | undefined],
+  to: [number | undefined, number | undefined, number | undefined],
+): Background {
+  const fromRgb = rgb(from[0], from[1], from[2]);
+  const toRgb = rgb(to[0], to[1], to[2]);
+  if (background.type === "gradient" && fromRgb && toRgb) {
+    return { ...background, from: toHex(fromRgb), to: toHex(toRgb) };
+  }
+  if (background.type === "solid" && fromRgb) {
+    return { ...background, color: toHex(fromRgb) };
+  }
+  return background;
+}
+
 /** Applies an interpolated snapshot onto a cloned scene for rendering. */
 export function applySnapshotToScene(base: Scene, snapshot: AnimSnapshot): Scene {
   const next = structuredClone(base);
@@ -350,9 +462,24 @@ export function applySnapshotToScene(base: Scene, snapshot: AnimSnapshot): Scene
     annotation.opacity = values.opacity ?? 1;
   }
   if (snapshot.backdrop) {
-    const { noise, artboardRadius, ...backdrop } = snapshot.backdrop;
+    const {
+      noise,
+      artboardRadius,
+      bgFromR,
+      bgFromG,
+      bgFromB,
+      bgToR,
+      bgToG,
+      bgToB,
+      ...backdrop
+    } = snapshot.backdrop;
     next.backdrop = { ...DEFAULT_BACKDROP, ...(next.backdrop ?? {}), ...backdrop };
     next.artboard = { ...next.artboard, noise, radius: artboardRadius };
+    next.artboard.background = applyBackgroundChannels(
+      next.artboard.background,
+      [bgFromR, bgFromG, bgFromB],
+      [bgToR, bgToG, bgToB],
+    );
   }
   return next;
 }

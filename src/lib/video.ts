@@ -53,7 +53,7 @@ export interface VideoInfo {
  * Recorded (MediaRecorder) WebM files report an infinite duration until the
  * element is seeked, so nudge it once to make the real length readable.
  */
-function resolveDuration(element: HTMLVideoElement): Promise<number> {
+export function resolveDuration(element: HTMLVideoElement): Promise<number> {
   if (Number.isFinite(element.duration) && element.duration > 0) {
     return Promise.resolve(element.duration);
   }

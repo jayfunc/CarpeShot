@@ -32,8 +32,9 @@ import {
   EASING_OPTIONS,
   captureAnnotationValues,
   captureShotValues,
-  channelKey,
   diffSnapshot,
+  easeValue,
+  getTimelineChannelSegments,
   keyframeHasElement,
   minimumTimelineDuration,
   moveTimelineKeyframe,
@@ -109,34 +110,41 @@ function parseDurationInput(text: string): number | null {
   return Number.isFinite(seconds) ? seconds : null;
 }
 
-const SHOT_CHANNELS = [
-  "x",
-  "y",
-  "zoom",
-  "opacity",
-  "rotation",
-  "radius",
-  "tiltX",
-  "tiltY",
-  "shadowBlur",
-  "shadowOffsetX",
-  "shadowOffsetY",
-  "shadowOpacity",
-] as const;
+const PERCENT_CHANNELS = new Set([
+  "zoom", "opacity", "shadowOpacity", "vignette", "saturation",
+  "patternOpacity", "overlayOpacity", "noise",
+]);
+const ANGLE_CHANNELS = new Set(["rotation", "tiltX", "tiltY"]);
+const PIXEL_CHANNELS = new Set([
+  "x", "y", "radius", "shadowBlur", "shadowOffsetX", "shadowOffsetY",
+  "width", "height", "fontSize", "strokeWidth", "blur", "artboardRadius", "patternScale",
+]);
 
-const ANNOTATION_CHANNELS = [
-  "x",
-  "y",
-  "rotation",
-  "opacity",
-  "tiltX",
-  "tiltY",
-  "width",
-  "height",
-  "fontSize",
-  "strokeWidth",
-  "strength",
-] as const;
+function formatChannelValue(prop: string, value: number): string {
+  const percent = PERCENT_CHANNELS.has(prop);
+  const number = Number((percent ? value * 100 : value).toFixed(2));
+  const suffix = percent ? "%" : ANGLE_CHANNELS.has(prop) ? "°" : PIXEL_CHANNELS.has(prop) ? " px" : "";
+  return `${number}${suffix}`;
+}
+
+const EASING_PATHS = Object.fromEntries(EASING_OPTIONS.map(({ id }) => [
+  id,
+  Array.from({ length: 41 }, (_, index) => {
+    const u = index / 40;
+    return `${index ? "L" : "M"}${4 + 56 * u},${32 - 24 * easeValue(id, u)}`;
+  }).join(" "),
+]));
+
+function EasingCurve({ easing }: { easing: EasingId }) {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 64 40" className="h-8 w-12 shrink-0 text-primary" fill="none">
+      <path d="M4 4V32H60 M4 8H60" stroke="currentColor" strokeOpacity="0.15" />
+      <path d={EASING_PATHS[easing]} stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" />
+      <circle cx="4" cy="32" r="2" fill="currentColor" />
+      <circle cx="60" cy="8" r="2" fill="currentColor" />
+    </svg>
+  );
+}
 
 const CHANNEL_LABELS: Record<string, MessageKey> = {
   x: "timeline.ch.x",
@@ -156,6 +164,20 @@ const CHANNEL_LABELS: Record<string, MessageKey> = {
   fontSize: "timeline.ch.fontSize",
   strokeWidth: "timeline.ch.strokeWidth",
   strength: "timeline.ch.strength",
+  vignette: "panel.vignette",
+  blur: "panel.blur",
+  saturation: "panel.saturation",
+  patternOpacity: "panel.patternOpacity",
+  patternScale: "panel.patternScale",
+  overlayOpacity: "panel.overlayOpacity",
+  noise: "panel.noise",
+  artboardRadius: "timeline.ch.artboardRadius",
+  bgFromR: "timeline.ch.bgFromR",
+  bgFromG: "timeline.ch.bgFromG",
+  bgFromB: "timeline.ch.bgFromB",
+  bgToR: "timeline.ch.bgToR",
+  bgToG: "timeline.ch.bgToG",
+  bgToB: "timeline.ch.bgToB",
 };
 
 /** Keyframes that hold an entry for this element; drives per-layer diamonds. */
@@ -195,10 +217,12 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
   const signature = JSON.stringify(keyframes);
 
   const [open, setOpen] = useState(true);
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const [time, setTime] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [autoKey, setAutoKey] = useState(true);
   const [thumbs, setThumbs] = useState<Array<{ t: number; data: string }>>([]);
+  const [laneWidth, setLaneWidth] = useState(0);
   const [pendingOverwrite, setPendingOverwrite] = useState<{
     time: number;
     source: "current" | "clipboard";
@@ -441,6 +465,74 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
 
   const trackLayers = useMemo(() => [...orderedLayers(scene)].reverse(), [scene]);
   const laneSpan = duration > 0 ? duration : 1;
+
+  // The preview strip reuses the lane's pixel geometry, so track its width.
+  useEffect(() => {
+    if (!open) return;
+    const lane = lanesRef.current;
+    if (!lane) return;
+    const update = () => setLaneWidth(lane.clientWidth);
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(lane);
+    return () => observer.disconnect();
+  }, [open]);
+
+  const THUMB_MIN_WIDTH = 48;
+  const THUMB_MAX_WIDTH = 96;
+  const THUMB_GAP = 8;
+  const thumbLayout = useMemo(() => {
+    if (!laneWidth || !thumbs.length) {
+      return { width: THUMB_MAX_WIDTH, items: [] as Array<{ t: number; data: string; center: number }> };
+    }
+    const sorted = [...thumbs].sort((a, b) => a.t - b.t);
+    const rawCenter = (t: number) => (t / laneSpan) * laneWidth;
+    let minSpacing = Infinity;
+    for (let i = 1; i < sorted.length; i += 1) {
+      minSpacing = Math.min(minSpacing, rawCenter(sorted[i].t) - rawCenter(sorted[i - 1].t));
+    }
+    // Shrink the previews to keep every keyframe visible; only drop overlapping
+    // ones once they hit the minimum width.
+    const width = Number.isFinite(minSpacing)
+      ? Math.max(THUMB_MIN_WIDTH, Math.min(THUMB_MAX_WIDTH, minSpacing - THUMB_GAP))
+      : THUMB_MAX_WIDTH;
+    const half = width / 2;
+    const entries = sorted.map((thumb) => ({
+      ...thumb,
+      center: Math.min(rawCenter(thumb.t), laneWidth - half),
+    }));
+    const minDistance = width + THUMB_GAP;
+    const keep = entries.map(() => false);
+    let seed = 0;
+    // Prefer keeping the frames around the playhead while paused; during playback
+    // keep the subset fixed so previews do not reshuffle under the user.
+    if (!playing) {
+      let nearest = Infinity;
+      entries.forEach((item, index) => {
+        const distance = Math.abs(item.t - time);
+        if (distance < nearest) {
+          nearest = distance;
+          seed = index;
+        }
+      });
+    }
+    keep[seed] = true;
+    let last = entries[seed].center;
+    for (let i = seed + 1; i < entries.length; i += 1) {
+      if (entries[i].center - last >= minDistance) {
+        keep[i] = true;
+        last = entries[i].center;
+      }
+    }
+    last = entries[seed].center;
+    for (let i = seed - 1; i >= 0; i -= 1) {
+      if (last - entries[i].center >= minDistance) {
+        keep[i] = true;
+        last = entries[i].center;
+      }
+    }
+    return { width, items: entries.filter((_, index) => keep[index]) };
+  }, [thumbs, laneWidth, laneSpan, time, playing]);
 
   useEffect(
     () => () => {
@@ -790,62 +882,31 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
   );
 
   const segment = useMemo(() => {
-    if (sortedKeyframes.length < 2) return null;
-    let index = -1;
-    for (let i = 0; i < sortedKeyframes.length - 1; i += 1) {
-      if (time >= sortedKeyframes[i].t && time < sortedKeyframes[i + 1].t) {
-        index = i;
-        break;
-      }
-    }
-    if (index === -1) {
-      index = time < sortedKeyframes[0].t ? 0 : sortedKeyframes.length - 2;
-    }
-    return { start: sortedKeyframes[index], end: sortedKeyframes[index + 1] };
-  }, [sortedKeyframes, time]);
+    const frames = sortedKeyframes.filter((frame) =>
+      selectedKind && selectedId
+        ? keyframeHasElement(frame, selectedKind, selectedId)
+        : frame.state.backdrop,
+    );
+    if (frames.length < 2) return null;
+    let index = frames.findIndex((frame, i) => time >= frame.t && time < (frames[i + 1]?.t ?? -Infinity));
+    if (index < 0 && time === frames[frames.length - 1].t) index = frames.length - 2;
+    return index < 0 ? null : { start: frames[index], end: frames[index + 1] };
+  }, [sortedKeyframes, time, selectedId, selectedKind]);
 
   const segmentEasing = segment?.start.out?.easing;
-  const effectiveSegmentEasing = segmentEasing ?? (timeline?.easing ?? "smooth");
-  const segmentChannels = segment?.start.out?.channels;
-  const hasSegmentOverrides = Boolean(
-    segmentEasing || (segmentChannels && Object.keys(segmentChannels).length),
-  );
-
-  type ChannelRow = { key: string; label: MessageKey; value: EasingId | undefined };
-
-  const channelRows = useMemo<ChannelRow[]>(() => {
-    if (!segment || !selectedId || !selectedKind) return [];
-    const overrides = segment.start.out?.channels ?? {};
-    if (selectedKind === "shot") {
-      const start = segment.start.state.shots[selectedId];
-      const end = segment.end.state.shots[selectedId];
-      if (!start && !end) return [];
-      return SHOT_CHANNELS.flatMap((prop) => {
-        const key = channelKey("shot", selectedId, prop);
-        const value = overrides[key];
-        const a = start?.[prop];
-        const b = end?.[prop];
-        if (a === b && !value) return [];
-        return [{ key, label: CHANNEL_LABELS[prop], value }];
-      });
+  const selectedLayer = trackLayers.find((layer) => layer.id === selectedId && layer.kind === selectedKind);
+  const detailsLabel = selectedLayer ? layerLabel(selectedLayer, t) : t("timeline.camera");
+  const channelRows = useMemo(() => {
+    const base = snapshotScene(scene);
+    if (scene.artboard.background.type === "solid" && base.backdrop) {
+      delete base.backdrop.bgToR;
+      delete base.backdrop.bgToG;
+      delete base.backdrop.bgToB;
     }
-    const start = segment.start.state.annotations?.[selectedId];
-    const end = segment.end.state.annotations?.[selectedId];
-    if (!start && !end) return [];
-    return ANNOTATION_CHANNELS.flatMap((prop) => {
-      const key = channelKey("annotation", selectedId, prop);
-      const value = overrides[key];
-      const a = start?.[prop];
-      const b = end?.[prop];
-      const differs = a !== b && (typeof a === "number" || typeof b === "number");
-      if (!differs && !value) return [];
-      return [{ key, label: CHANNEL_LABELS[prop], value }];
-    });
-  }, [segment, selectedId, selectedKind]);
+    return getTimelineChannelSegments(timeline, time, base, selectedKind ?? "backdrop", selectedId);
+  }, [timeline, time, scene, selectedId, selectedKind]);
 
-  const mutateSegmentEasing = (mutator: (out: KeyframeEasing) => void) => {
-    const at = segment?.start.t;
-    if (at === undefined) return;
+  const mutateKeyframeEasing = (at: number, mutator: (out: KeyframeEasing) => void) => {
     update((s) => {
       const keyframe = s.timeline?.keyframes.find((item) => Math.abs(item.t - at) < 0.001);
       if (!keyframe) return;
@@ -857,20 +918,28 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
   };
 
   const applySegmentEasing = (value: "default" | EasingId) => {
-    mutateSegmentEasing((out) => {
+    if (!segment) return;
+    mutateKeyframeEasing(segment.start.t, (out) => {
       if (value === "default") delete out.easing;
       else out.easing = value;
     });
   };
 
-  const applyChannelEasing = (channel: string, value: "segment" | EasingId) => {
-    mutateSegmentEasing((out) => {
+  const applyChannelEasing = (at: number, channel: string, value: "segment" | EasingId) => {
+    mutateKeyframeEasing(at, (out) => {
       const channels = { ...(out.channels ?? {}) };
       if (value === "segment") delete channels[channel];
       else channels[channel] = value;
       if (Object.keys(channels).length) out.channels = channels;
       else delete out.channels;
     });
+  };
+
+  const showKeyframeDetails = (at: number, id: string | null = null, kind: "shot" | "annotation" | null = null) => {
+    select(id, kind);
+    setTime(at);
+    setPlaying(false);
+    setDetailsOpen(true);
   };
 
   return (
@@ -1031,132 +1100,121 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
                   }
                 />
               </div>
-              {segment ? (
-                <Popover>
-                  <PopoverTrigger asChild>
-                    <Btn
-                      variant="outline"
-                      className="h-8 shrink-0 gap-1.5 px-2.5 text-xs data-[state=open]:border-primary data-[state=open]:bg-primary/10 data-[state=open]:text-primary"
-                    >
-                      <span className="flex items-center gap-1.5">
-                        <span
-                          className={cn(
-                            "h-1.5 w-1.5 rounded-full",
-                            hasSegmentOverrides ? "bg-primary" : "hidden",
-                          )}
-                        />
-                        {t("timeline.segmentEasing")}
-                      </span>
-                      <ChevronDown className="h-3.5 w-3.5 opacity-60" />
-                    </Btn>
-                  </PopoverTrigger>
-                  <PopoverContent
-                    side="top"
-                    align="start"
-                    sideOffset={10}
-                    className="w-[26rem] p-0"
+              <Popover open={detailsOpen} onOpenChange={setDetailsOpen}>
+                <PopoverTrigger asChild>
+                  <Btn
+                    variant="outline"
+                    className="h-8 shrink-0 gap-1.5 px-2.5 text-xs data-[state=open]:border-primary data-[state=open]:bg-primary/10 data-[state=open]:text-primary"
                   >
-                    <div className="max-h-[min(70vh,32rem)] overflow-y-auto p-4">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/70">
-                          {t("timeline.segment", {
-                            from: formatTime(segment.start.t),
-                            to: formatTime(segment.end.t),
-                          })}
-                        </span>
-                      </div>
-                      <div className="mt-2 [&_button]:px-1">
-                        <Segmented
-                          columns={6}
-                          size="sm"
-                          value={segmentEasing ?? "default"}
-                          options={[
-                            { value: "default", label: t("timeline.followDefault") },
-                            ...EASING_OPTIONS.map((option) => ({
-                              value: option.id,
-                              label: t(easingKeys[option.id]),
-                            })),
-                          ]}
-                          onChange={(value) =>
-                            applySegmentEasing(value as "default" | EasingId)
-                          }
-                        />
-                      </div>
-
-                      <div className="mt-4 border-t border-border/60 pt-3">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/70">
-                            {t("timeline.channelEasing")}
-                          </span>
-                          {!selectedKind ? (
-                            <span className="text-[11px] text-muted-foreground/70">
-                              {t("timeline.channelHint")}
-                            </span>
-                          ) : channelRows.length === 0 ? (
-                            <span className="text-[11px] text-muted-foreground/70">
-                              {t("timeline.noChannelChanges")}
-                            </span>
-                          ) : null}
-                        </div>
-
-                        {channelRows.length ? (
-                          <div className="mt-1.5">
-                            {channelRows.map((row) => (
-                              <div
-                                key={row.key}
-                                className="flex items-center justify-between gap-3 border-b border-border/40 py-1.5 last:border-b-0"
-                              >
-                                <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                                  <span
-                                    className={cn(
-                                      "h-1.5 w-1.5 rounded-full",
-                                      row.value ? "bg-primary" : "bg-transparent",
-                                    )}
-                                  />
-                                  {t(row.label)}
-                                </span>
-                                <DropdownMenu>
-                                  <DropdownMenuTrigger asChild>
-                                    <button
-                                      type="button"
-                                      className="flex h-7 min-w-28 items-center justify-between gap-1 rounded-md border border-border bg-card px-2 text-[11px] text-muted-foreground hover:border-foreground/20"
-                                    >
-                                      <span className="truncate">
-                                        {row.value
-                                          ? t(easingKeys[row.value])
-                                          : t("timeline.followSegment")}
-                                      </span>
-                                      <ChevronDown className="h-3 w-3 opacity-60" />
-                                    </button>
-                                  </DropdownMenuTrigger>
-                                  <DropdownMenuContent align="end" className="w-44">
-                                    <DropdownMenuRadioGroup
-                                      value={row.value ?? "segment"}
-                                      onValueChange={(value) =>
-                                        applyChannelEasing(row.key, value as "segment" | EasingId)
-                                      }
-                                    >
-                                      <DropdownMenuRadioItem value="segment">
-                                        {t("timeline.followSegment")} ·{" "}
-                                        {t(easingKeys[effectiveSegmentEasing])}
-                                      </DropdownMenuRadioItem>
-                                      {EASING_OPTIONS.map((option) => (
-                                        <DropdownMenuRadioItem key={option.id} value={option.id}>
-                                          {t(easingKeys[option.id])}
-                                        </DropdownMenuRadioItem>
-                                      ))}
-                                    </DropdownMenuRadioGroup>
-                                  </DropdownMenuContent>
-                                </DropdownMenu>
-                              </div>
-                            ))}
-                          </div>
-                        ) : null}
-                      </div>
+                    {t("timeline.animationDetails")}
+                    <ChevronDown className="h-3.5 w-3.5 opacity-60" />
+                  </Btn>
+                </PopoverTrigger>
+                <PopoverContent
+                  side="top"
+                  align="start"
+                  sideOffset={10}
+                  aria-label={t("timeline.animationDetails")}
+                  className="w-[42rem] max-w-[calc(100vw-1.5rem)] p-0"
+                >
+                  <div className="max-h-[min(70vh,36rem)] overflow-y-auto p-4">
+                    <div className="flex items-center justify-between gap-3">
+                      <h3 className="min-w-0 truncate text-sm font-medium">{detailsLabel}</h3>
+                      <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{formatTime(time)}</span>
                     </div>
-                  </PopoverContent>
-                </Popover>
-              ) : null}
+                    <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
+                      {t("timeline.detailsHint")}
+                    </p>
+                    {channelRows.length ? (
+                      <div className="mt-3 overflow-x-auto">
+                        <table className="w-full min-w-[34rem] text-left text-xs">
+                          <thead className="text-[10px] text-muted-foreground">
+                            <tr className="border-b border-border/60">
+                              <th scope="col" className="pb-2 pr-3 font-medium">{t("timeline.property")}</th>
+                              <th scope="col" className="pb-2 pr-3 font-medium">{t("timeline.valueRange")}</th>
+                              <th scope="col" className="pb-2 pr-3 font-medium">{t("timeline.channelEasing")}</th>
+                              <th scope="col" className="pb-2 font-medium">{t("timeline.timeRange")}</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {channelRows.map((row) => (
+                              <tr key={row.key} className="border-b border-border/40 last:border-b-0">
+                                <th scope="row" className="py-2 pr-3 font-normal">{t(CHANNEL_LABELS[row.prop])}</th>
+                                <td className="whitespace-nowrap py-2 pr-3 tabular-nums">
+                                  {formatChannelValue(row.prop, row.from)}
+                                  <span className="px-1.5 text-muted-foreground">→</span>
+                                  {formatChannelValue(row.prop, row.to)}
+                                </td>
+                                <td className="py-2 pr-3">
+                                  <div className="flex items-center gap-1.5">
+                                    <EasingCurve easing={row.easing} />
+                                    <DropdownMenu>
+                                      <DropdownMenuTrigger asChild>
+                                        <button
+                                          type="button"
+                                          aria-label={t("timeline.propertyEasing", { property: t(CHANNEL_LABELS[row.prop]), easing: t(easingKeys[row.easing]) })}
+                                          className={cn(
+                                            "flex h-7 min-w-20 items-center justify-between gap-1 rounded-md border border-border bg-card px-2 text-[11px] hover:border-foreground/20 focus-visible:outline-2 focus-visible:outline-primary",
+                                            row.override ? "text-primary" : "text-muted-foreground",
+                                          )}
+                                        >
+                                          <span>{t(easingKeys[row.easing])}</span>
+                                          <ChevronDown className="h-3 w-3 opacity-60" />
+                                        </button>
+                                      </DropdownMenuTrigger>
+                                      <DropdownMenuContent align="end" className="w-48">
+                                        <DropdownMenuRadioGroup
+                                          value={row.override ?? "segment"}
+                                          onValueChange={(value) =>
+                                            applyChannelEasing(row.startTime, row.key, value as "segment" | EasingId)
+                                          }
+                                        >
+                                          <DropdownMenuRadioItem value="segment">
+                                            {t("timeline.followSegment")} · {t(easingKeys[row.inheritedEasing])}
+                                          </DropdownMenuRadioItem>
+                                          {EASING_OPTIONS.map((option) => (
+                                            <DropdownMenuRadioItem key={option.id} value={option.id}>
+                                              {t(easingKeys[option.id])}
+                                            </DropdownMenuRadioItem>
+                                          ))}
+                                        </DropdownMenuRadioGroup>
+                                      </DropdownMenuContent>
+                                    </DropdownMenu>
+                                  </div>
+                                </td>
+                                <td className="whitespace-nowrap py-2 text-[11px] tabular-nums text-muted-foreground">
+                                  {row.startTime.toFixed(2)} → {row.endTime.toFixed(2)} s
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : (
+                      <p className="py-6 text-center text-xs text-muted-foreground">{t("timeline.noChannelChanges")}</p>
+                    )}
+                    {segment ? (
+                      <div className="mt-3 border-t border-border/60 pt-3">
+                        <div className="text-[11px] text-muted-foreground">
+                          {t("timeline.easingFrom", { time: formatTime(segment.start.t) })}
+                        </div>
+                        <div className="mt-2 [&_button]:px-1">
+                          <Segmented
+                            columns={6}
+                            size="sm"
+                            value={segmentEasing ?? "default"}
+                            options={[
+                              { value: "default", label: t("timeline.followDefault") },
+                              ...EASING_OPTIONS.map((option) => ({ value: option.id, label: t(easingKeys[option.id]) })),
+                            ]}
+                            onChange={(value) => applySegmentEasing(value as "default" | EasingId)}
+                          />
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
+                </PopoverContent>
+              </Popover>
             </div>
             <p className="basis-full text-[11px] text-muted-foreground/70">
               {t("timeline.hint")}
@@ -1174,10 +1232,14 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
             </div>
             <div className="max-h-44 overflow-x-clip overflow-y-auto py-0.5">
               <div className="flex items-center gap-2 border-b border-border/40 px-2 py-1">
-                <div className="flex w-28 shrink-0 items-center gap-1.5 text-[11px] text-muted-foreground">
+                <button
+                  type="button"
+                  onClick={() => select(null)}
+                  className="flex w-28 shrink-0 items-center gap-1.5 text-left text-[11px] text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary"
+                >
                   <Film className="h-3 w-3 shrink-0" />
                   <span className="truncate">{t("timeline.camera")}</span>
-                </div>
+                </button>
                 <div
                   ref={lanesRef}
                   className="relative h-5 min-w-0 flex-1 cursor-pointer touch-none select-none rounded bg-muted/50"
@@ -1192,16 +1254,16 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
                       <button
                         key={keyframe.t}
                         type="button"
-                        aria-label={t("timeline.frameAt", { time: formatTime(keyframe.t) })}
+                        aria-label={t("timeline.keyframeDetailsAt", { time: formatTime(keyframe.t) })}
                         onPointerDown={(event) => startKeyDrag(event, keyframe.t)}
                         onClick={() => {
                           if (suppressClickRef.current) {
                             suppressClickRef.current = false;
                             return;
                           }
-                          setTime(keyframe.t);
+                          showKeyframeDetails(keyframe.t);
                         }}
-                        className="absolute top-1/2 h-2 w-2 -translate-x-1/2 -translate-y-1/2 rotate-45 cursor-ew-resize rounded-[1px] bg-primary after:absolute after:-inset-1.5 after:content-[''] hover:scale-125"
+                        className="absolute top-1/2 h-2 w-2 -translate-x-1/2 -translate-y-1/2 rotate-45 cursor-ew-resize rounded-[1px] bg-primary after:absolute after:-inset-1.5 after:content-[''] hover:scale-125 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
                         style={{ left: `${(keyPos(keyframe.t) / laneSpan) * 100}%` }}
                       />
                     ))}
@@ -1292,16 +1354,16 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
                         <button
                           key={dot}
                           type="button"
-                          aria-label={t("timeline.frameAt", { time: formatTime(dot) })}
+                          aria-label={t("timeline.keyframeDetailsAt", { time: formatTime(dot) })}
                           onPointerDown={(event) => startKeyDrag(event, dot)}
                           onClick={() => {
                             if (suppressClickRef.current) {
                               suppressClickRef.current = false;
                               return;
                             }
-                            setTime(dot);
+                            showKeyframeDetails(dot, layer.id, layer.kind);
                           }}
-                          className="absolute top-1/2 h-2 w-2 -translate-x-1/2 -translate-y-1/2 rotate-45 cursor-ew-resize rounded-[1px] bg-primary after:absolute after:-inset-1.5 after:content-[''] hover:scale-125"
+                          className="absolute top-1/2 h-2 w-2 -translate-x-1/2 -translate-y-1/2 rotate-45 cursor-ew-resize rounded-[1px] bg-primary after:absolute after:-inset-1.5 after:content-[''] hover:scale-125 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
                           style={{ left: `${(keyPos(dot) / laneSpan) * 100}%` }}
                         />
                       ))}
@@ -1316,31 +1378,38 @@ export function TimelineBar({ canvasRef }: { canvasRef: RefObject<CanvasHandle |
             </div>
           </div>
 
-          <div className="flex items-end gap-2 overflow-x-auto pb-1">
+          <div className="pb-1 pl-32 pr-2">
             {thumbs.length ? (
-              thumbs.map((thumb) => (
-                <button
-                  key={thumb.t}
-                  type="button"
-                  onClick={() => setTime(thumb.t)}
-                  className={cn(
-                    "relative w-24 shrink-0 overflow-hidden rounded-md border transition-colors duration-150",
-                    Math.abs(thumb.t - time) < 0.12
-                      ? "border-primary ring-2 ring-primary/25"
-                      : "border-border hover:border-foreground/20",
-                  )}
-                >
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
-                    src={thumb.data}
-                    alt={t("timeline.frameAt", { time: formatTime(thumb.t) })}
-                    className="block h-14 w-full object-cover"
-                  />
-                  <span className="absolute bottom-0 right-0 bg-black/55 px-1 text-[9px] text-white">
-                    {formatTime(thumb.t)}
-                  </span>
-                </button>
-              ))
+              <div className="relative h-14">
+                {thumbLayout.items.map((thumb) => (
+                  <button
+                    key={thumb.t}
+                    type="button"
+                    onClick={() => setTime(thumb.t)}
+                    className={cn(
+                      "absolute top-0 h-14 -translate-x-1/2 overflow-hidden rounded-md border transition-colors duration-150",
+                      Math.abs(thumb.t - time) < 0.12
+                        ? "border-primary ring-2 ring-primary/25"
+                        : "border-border hover:border-foreground/20",
+                    )}
+                    // Centers each preview under its keyframe; the first may hang
+                    // into the empty label gutter, the last stays inside the panel.
+                    style={{ left: `${thumb.center}px`, width: thumbLayout.width }}
+                  >
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={thumb.data}
+                      alt={t("timeline.frameAt", { time: formatTime(thumb.t) })}
+                      className="block h-full w-full object-cover"
+                    />
+                    {thumbLayout.width >= 72 ? (
+                      <span className="absolute bottom-0 right-0 bg-black/55 px-1 text-[9px] text-white">
+                        {formatTime(thumb.t)}
+                      </span>
+                    ) : null}
+                  </button>
+                ))}
+              </div>
             ) : (
               <p className="pb-1 text-[11px] text-muted-foreground/70">
                 {t("timeline.emptyHint")}

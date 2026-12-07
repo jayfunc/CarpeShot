@@ -120,6 +120,13 @@ export interface BackdropAnimValues {
   overlayOpacity: number;
   noise: number;
   artboardRadius: number;
+  /** Gradient/solid colours split into RGB channels so keyframes can interpolate them. */
+  bgFromR?: number;
+  bgFromG?: number;
+  bgFromB?: number;
+  bgToR?: number;
+  bgToG?: number;
+  bgToB?: number;
 }
 
 export interface AnimSnapshot {

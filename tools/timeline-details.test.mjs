@@ -1,0 +1,225 @@
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { extname } from "node:path";
+import test from "node:test";
+
+// Resolve real source modules only in this process; Node strips their TypeScript.
+const src = new URL("../src/", import.meta.url);
+const hooks = registerHooks({
+  resolve(specifier, context, nextResolve) {
+    let url;
+    if (specifier.startsWith("@/")) url = new URL(specifier.slice(2), src);
+    else if (specifier.startsWith(".") && context.parentURL?.startsWith(src.href)) {
+      url = new URL(specifier, context.parentURL);
+    }
+    if (url && !extname(url.pathname)) url.pathname += ".ts";
+    return nextResolve(url?.href ?? specifier, context);
+  },
+});
+let getTimelineChannelSegments, sampleTimelineSnapshot, easeValue;
+try {
+  ({ getTimelineChannelSegments, sampleTimelineSnapshot, easeValue } =
+    await import("../src/lib/timeline.ts"));
+} finally {
+  hooks.deregister();
+}
+
+const base = {
+  shots: {
+    s: {
+      x: 999, y: 999, zoom: 1, rotation: 0, radius: 0, tiltX: 0, tiltY: 0,
+      shadowBlur: 0, shadowOffsetX: 0, shadowOffsetY: 0, shadowOpacity: 0, opacity: 1,
+    },
+  },
+};
+const frame = (t, state, out) => ({ t, state: { shots: {}, ...state }, out });
+const shotFrame = (t, values, out, id = "s") => frame(t, { shots: { [id]: values } }, out);
+const timeline = (keyframes, easing = "linear") => ({ duration: 8, loop: true, easing, keyframes });
+const row = (key, from, to, startTime, endTime, easing = "linear", inheritedEasing = easing, override) =>
+  ({ key, prop: key.split(":").at(-1), from, to, startTime, endTime, easing, inheritedEasing, override });
+const details = (tl, time, snapshot = base, kind = "shot", id = "s") =>
+  getTimelineChannelSegments(tl, time, snapshot, kind, id);
+function assertRows(actual, expected) {
+  const sorted = (rows) => rows.map((item) => ({ ...item, override: item.override }))
+    .sort((a, b) => a.key.localeCompare(b.key));
+  assert.deepEqual(sorted(actual), sorted(expected));
+}
+function assertSampling(tl, time, snapshot = base, kind = "shot", id = "s") {
+  const sampled = sampleTimelineSnapshot(tl, time / tl.duration, snapshot);
+  const values = kind === "backdrop" ? sampled.backdrop
+    : kind === "shot" ? sampled.shots[id] : sampled.annotations[id];
+  for (const segment of details(tl, time, snapshot, kind, id)) {
+    const u = (time - segment.startTime) / (segment.endTime - segment.startTime);
+    const expected = segment.from + (segment.to - segment.from) * easeValue(segment.easing, u);
+    assert.ok(Math.abs(values[segment.prop] - expected) < 1e-10, `${segment.key} at ${time}s`);
+  }
+}
+function freeze(value) {
+  if (value && typeof value === "object") {
+    Object.values(value).forEach(freeze);
+    Object.freeze(value);
+  }
+  return value;
+}
+
+test("sparse interleaved layers/properties keep their own intervals and starting easing", () => {
+  const tl = timeline([
+    shotFrame(6, { x: 60 }, { easing: "back" }),
+    shotFrame(2, { y: 20 }, { easing: "easeIn" }),
+    shotFrame(0, { x: -20 }, { easing: "easeOut", channels: { "shot:s:x": "linear" } }),
+    shotFrame(4, { x: 800 }, { easing: "back" }, "other"),
+    frame(3, { annotations: { s: { x: 100 } } }, { channels: { "shot:s:x": "back" } }),
+    shotFrame(5, { y: -10 }, { easing: "smooth" }),
+    frame(7, { backdrop: { blur: 9 } }),
+  ]);
+  const before = structuredClone({ tl, base });
+  freeze(tl);
+  freeze(base);
+  const x = row("shot:s:x", -20, 60, 0, 6, "linear", "easeOut", "linear");
+  const y = row("shot:s:y", 20, -10, 2, 5, "easeIn");
+  for (const time of [0, 1, 2, 2.75, 3, 4, 5, 6, 6.01, 7]) {
+    assertRows(details(tl, time), time > 6 ? [] : time < 2 || time > 5 ? [x] : [x, y]);
+    assertSampling(tl, time);
+  }
+  assert.equal(sampleTimelineSnapshot(tl, 3 / 8, base).shots.s.x, 20);
+  assert.ok(Math.abs(sampleTimelineSnapshot(tl, 4 / 8, base).shots.s.y - 100 / 9) < 1e-10);
+  assert.deepEqual({ tl, base }, before);
+});
+
+const boundaries = timeline([
+  shotFrame(1, { x: -10 }, { easing: "easeIn" }),
+  shotFrame(2, { y: 99 }),
+  shotFrame(3, { x: 0 }, { easing: "easeOut" }),
+  shotFrame(5, { x: 10 }, { easing: "back" }),
+  shotFrame(7, { x: 123 }, undefined, "other"),
+]);
+for (const [time, expected] of [
+  [-1, []], [0, []], [0.999, []],
+  [1, [row("shot:s:x", -10, 0, 1, 3, "easeIn")]],
+  [2.999, [row("shot:s:x", -10, 0, 1, 3, "easeIn")]],
+  [3, [row("shot:s:x", 0, 10, 3, 5, "easeOut")]],
+  [5, [row("shot:s:x", 0, 10, 3, 5, "easeOut")]],
+  [5.001, []], [8, []],
+]) {
+  test(`channel boundaries at ${time}s use [start,end), with final-key exception`, () => {
+    assertRows(details(boundaries, time), expected);
+    if (time >= 0) assertSampling(boundaries, time);
+  });
+}
+
+test("missing timelines, empty/single channels, absent objects and holds have no fake changes", () => {
+  for (const tl of [undefined, timeline([]), timeline([shotFrame(2, { x: 0 })])]) {
+    for (const time of [0, 2, 4, 8]) assertRows(details(tl, time), []);
+  }
+  const single = sampleTimelineSnapshot(timeline([shotFrame(2, { x: 0 })]), 0.5, base);
+  assert.equal(single.shots.s.x, 0);
+  assert.equal(single.shots.s.zoom, 1);
+  assert.strictEqual(sampleTimelineSnapshot(undefined, 0.5, base), base);
+  for (const value of [-5, 0, 2]) {
+    const tl = timeline([shotFrame(0, { x: value }), shotFrame(4, { x: value })]);
+    for (const time of [0, 1, 4]) assertRows(details(tl, time), []);
+  }
+  const tl = timeline([
+    shotFrame(0, { x: 0 }), shotFrame(2, { x: 10 }), shotFrame(4, { x: 10 }),
+    shotFrame(6, { x: 0 }), shotFrame(8, { x: 0 }),
+  ]);
+  for (const time of [2, 3, 6, 7, 8]) assertRows(details(tl, time), []);
+  assertRows(details(tl, 4), [row("shot:s:x", 10, 0, 4, 6)]);
+  assertRows(details(tl, 1, base, "shot", "missing"), []);
+  assertRows(details(tl, 1, { shots: {} }, "annotation", "missing"), []);
+  assertRows(details(tl, 1, { shots: {} }, "backdrop", null), []);
+});
+
+test("only numeric property samples count; zero and negative values are retained", () => {
+  const tl = timeline([
+    shotFrame(0, { x: -4 }), shotFrame(1, { x: null }),
+    shotFrame(2, { x: "12" }), shotFrame(3, { x: undefined }), shotFrame(4, { x: 0 }),
+  ]);
+  assertRows(details(tl, 2), [row("shot:s:x", -4, 0, 0, 4)]);
+  assert.equal(sampleTimelineSnapshot(tl, 2 / 8, base).shots.s.x, -2);
+  assertSampling(tl, 2);
+});
+
+for (const [name, out, fallback, easing, inherited, override, quarter] of [
+  ["channel over frame and timeline", { easing: "easeIn", channels: { "shot:s:x": "back" } },
+    "easeOut", "back", "easeIn", "back", 0.775],
+  ["frame over timeline and unrelated override", { easing: "easeIn", channels: { "shot:other:x": "back" } },
+    "linear", "easeIn", "easeIn", undefined, 0.015625],
+  ["timeline with unrelated property override", { channels: { "shot:s:y": "back" } },
+    "easeOut", "easeOut", "easeOut", undefined, 0.578125],
+  ["default smooth", undefined, undefined, "smooth", "smooth", undefined, 0.15625],
+  ["channel with inherited timeline", { channels: { "shot:s:x": "linear" } },
+    "easeOut", "linear", "easeOut", "linear", 0.25],
+  ["channel with inherited default", { channels: { "shot:s:x": "easeIn" } },
+    undefined, "easeIn", "smooth", "easeIn", 0.015625],
+  ["empty out defaults to smooth", {}, undefined, "smooth", "smooth", undefined, 0.15625],
+]) {
+  test(`easing priority: ${name}`, () => {
+    const tl = { ...timeline([
+      shotFrame(0, { x: -8 }, out),
+      shotFrame(0.5, { y: 4 }, { easing: "back", channels: { "shot:s:x": "easeOut" } }),
+      shotFrame(4, { x: 8 }, { easing: "back", channels: { "shot:s:x": "back" } }),
+    ]), easing: fallback };
+    assertRows(details(tl, 1), [row("shot:s:x", -8, 8, 0, 4, easing, inherited, override)]);
+    assert.ok(Math.abs(sampleTimelineSnapshot(tl, 1 / 8, base).shots.s.x - (-8 + 16 * quarter)) < 1e-10);
+    assertSampling(tl, 1);
+  });
+}
+
+test("annotation optional channels must exist in base, including zero-valued ones", () => {
+  const optional = ["width", "height", "strokeWidth", "strength", "tiltX", "tiltY"];
+  const snapshot = { shots: {}, annotations: { a: { x: 0, y: 0, rotation: 0, fontSize: 16, opacity: 0 } } };
+  const tl = timeline([
+    frame(0, { annotations: { a: { fontSize: 12, opacity: 0, ...Object.fromEntries(optional.map((p) => [p, 0])) } } },
+      { easing: "easeOut", channels: { "annotation:a:fontSize": "linear" } }),
+    shotFrame(1, { fontSize: 90 }, { easing: "back" }, "a"),
+    frame(2, { annotations: { other: { fontSize: 50 } } }, { easing: "back" }),
+    frame(4, { annotations: { a: { fontSize: 24, opacity: 1, ...Object.fromEntries(optional.map((p) => [p, 10])) } } }),
+  ]);
+  const expected = [
+    row("annotation:a:fontSize", 12, 24, 0, 4, "linear", "easeOut", "linear"),
+    row("annotation:a:opacity", 0, 1, 0, 4, "easeOut"),
+  ];
+  assertRows(details(tl, 2, snapshot, "annotation", "a"), expected);
+  assertSampling(tl, 2, snapshot, "annotation", "a");
+  assertRows(details(tl, 2, snapshot, "annotation", "other"), []);
+  for (const prop of optional) {
+    const withProp = structuredClone(snapshot);
+    withProp.annotations.a[prop] = 0;
+    assertRows(details(tl, 2, withProp, "annotation", "a"),
+      [...expected, row(`annotation:a:${prop}`, 0, 10, 0, 4, "easeOut")]);
+    assertSampling(tl, 2, withProp, "annotation", "a");
+  }
+});
+
+test("backdrop and all RGB channels use null-id keys and independent sparse intervals", () => {
+  const colors = { bgFromR: 255, bgFromG: 128, bgFromB: 64, bgToR: 32, bgToG: 16, bgToB: 8 };
+  const zeros = Object.fromEntries(Object.keys(colors).map((prop) => [prop, 0]));
+  const backdrop = {
+    vignette: 0, blur: 0, saturation: 1, opacity: 1, patternOpacity: 0,
+    patternScale: 16, overlayOpacity: 0, noise: 0, artboardRadius: 0,
+  };
+  const snapshot = { shots: {}, backdrop: { ...backdrop, ...zeros } };
+  const tl = timeline([
+    frame(0, { backdrop: { noise: 0, blur: 0, ...zeros } },
+      { easing: "easeIn", channels: { "backdrop:bgFromR": "linear" } }),
+    shotFrame(1, { x: 200 }, { easing: "back" }),
+    frame(2, { backdrop: { blur: 4 } }, { easing: "back" }),
+    frame(4, { backdrop: { noise: 1, ...colors } }, { easing: "easeOut" }),
+    shotFrame(8, { x: 400 }),
+  ]);
+  const expected = [
+    row("backdrop:noise", 0, 1, 0, 4, "easeIn"),
+    row("backdrop:blur", 0, 4, 0, 2, "easeIn"),
+    ...Object.entries(colors).map(([prop, to]) => row(`backdrop:${prop}`, 0, to, 0, 4,
+      prop === "bgFromR" ? "linear" : "easeIn", "easeIn", prop === "bgFromR" ? "linear" : undefined)),
+  ];
+  for (const time of [0, 1, 2, 3, 4]) {
+    assertRows(details(tl, time, snapshot, "backdrop", null),
+      expected.filter((segment) => time <= segment.endTime));
+    assertSampling(tl, time, snapshot, "backdrop", null);
+  }
+  assertRows(details(tl, 4.001, snapshot, "backdrop", null), []);
+  assertRows(details(tl, 1, { shots: {}, backdrop }, "backdrop", null), expected.slice(0, 2));
+  assertRows(details(tl, 1, { shots: {} }, "backdrop", null), []);
+});
