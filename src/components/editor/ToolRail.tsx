@@ -67,7 +67,7 @@ export function ToolRail({
           <TooltipContent side="right">{t(item.label)}</TooltipContent>
         </Tooltip>
       ))}
-      <div className="my-2 h-px w-6 bg-zinc-200" />
+      <div className="my-2 h-px w-6 bg-border" />
       <Tooltip>
         <TooltipTrigger asChild>
           <Button

@@ -481,11 +481,11 @@ function TiltPad({
             onPointerCancel={end}
             onDoubleClick={onReset}
             aria-label={t("shot.tiltPad")}
-            className="relative h-20 w-24 touch-none select-none rounded-lg border border-border bg-gradient-to-br from-white to-zinc-100"
+            className="relative h-20 w-24 touch-none select-none rounded-lg border border-border bg-gradient-to-br from-muted to-card"
             style={{ cursor: active ? "grabbing" : "grab" }}
           >
-        <div className="pointer-events-none absolute left-1/2 top-0 h-full w-px bg-zinc-200" />
-        <div className="pointer-events-none absolute left-0 top-1/2 h-px w-full bg-zinc-200" />
+        <div className="pointer-events-none absolute left-1/2 top-0 h-full w-px bg-border" />
+        <div className="pointer-events-none absolute left-0 top-1/2 h-px w-full bg-border" />
         <div
           className="pointer-events-none absolute h-5 w-5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-primary bg-primary/20 shadow-sm"
           style={{ left: `${knobX}%`, top: `${knobY}%` }}
