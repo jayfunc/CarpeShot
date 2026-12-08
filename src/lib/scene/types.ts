@@ -34,11 +34,10 @@ export interface ShotDevice {
 
 export type FrameKind =
   | "none"
-  | "browser"
-  | "browser-dark"
-  | "phone"
-  | "tablet"
-  | "laptop";
+  | "chrome"
+  | "chrome-dark"
+  | "windows"
+  | "windows-dark";
 
 export interface Shadow {
   enabled: boolean;
@@ -190,6 +189,10 @@ export interface Shot {
   height: number;
   radius: number;
   frame: FrameKind;
+  /** Browser tab / window title; falls back to the shot name when empty. */
+  frameTitle?: string;
+  /** Browser address bar text; falls back to a default URL when empty. */
+  frameUrl?: string;
   shadow: Shadow;
   visible: boolean;
   opacity?: number;

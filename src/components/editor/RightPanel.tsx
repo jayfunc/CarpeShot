@@ -45,6 +45,8 @@ import {
   backdropOf,
 } from "@/lib/scene/defaults";
 import { fitShots, moveLayer, orderedLayers, resizeArtboard } from "@/lib/scene/ops";
+import { frameKindOf, frameStyleOf } from "@/lib/scene/frames";
+import type { FrameStyle } from "@/lib/scene/frames";
 import type { SceneLayer } from "@/lib/scene/ops";
 import { annotationContentLabel, layerLabel } from "@/lib/scene/labels";
 import type {
@@ -53,7 +55,6 @@ import type {
   Background,
   ElementTiming,
   EnterExitPreset,
-  FrameKind,
   PatternId,
   Shot,
 } from "@/lib/scene/types";
@@ -357,6 +358,12 @@ function ShadowControls({
   );
 }
 
+const FRAME_STYLES: Array<{ id: FrameStyle; label: MessageKey; hint: MessageKey }> = [
+  { id: "none", label: "common.none", hint: "common.none" },
+  { id: "chrome", label: "shot.frameChrome", hint: "shot.frameChromeHint" },
+  { id: "windows", label: "shot.frameWindows", hint: "shot.frameWindowsHint" },
+];
+
 const BORDER_RADII = { sharp: 0, smooth: 24, round: 48 } as const;
 
 function BorderControls({
@@ -619,6 +626,36 @@ function TiltPad({
   );
 }
 
+function FrameTextInput({
+  label,
+  value,
+  placeholder,
+  onCommit,
+}: {
+  label: string;
+  value: string;
+  placeholder?: string;
+  onCommit: (value: string) => void;
+}) {
+  return (
+    <label className="block">
+      <span className="mb-1 block text-[11px] text-muted-foreground/70">{label}</span>
+      <Input
+        key={value}
+        defaultValue={value}
+        placeholder={placeholder}
+        className="h-7 text-xs"
+        onBlur={(event) => {
+          if (event.target.value !== value) onCommit(event.target.value);
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") (event.target as HTMLInputElement).blur();
+        }}
+      />
+    </label>
+  );
+}
+
 function SecondsField({
   label,
   value,
@@ -812,6 +849,7 @@ export function RightPanel() {
   const selectedShot =
     selectedKind === "shot" ? scene.shots.find((shot) => shot.id === selectedId) : undefined;
   const selectedDevice = selectedShot ? getDevice(selectedShot.device?.id) : undefined;
+  const selectedFrameStyle = selectedShot ? frameStyleOf(selectedShot.frame) : "none";
   const palette = useEditor((s) => s.palette);
   const sceneEpoch = useEditor((s) => s.sceneEpoch);
   const shotsKey =
@@ -1718,37 +1756,100 @@ export function RightPanel() {
                   </Btn>
                 }
               >
-                <Segmented
-                  columns={4}
-                  size="sm"
-                  value={
-                    selectedShot.device
-                      ? "device"
-                      : selectedShot.frame === "browser-dark"
-                        ? "browser-dark"
-                        : selectedShot.frame === "browser"
-                          ? "browser"
-                          : "none"
-                  }
-                  options={[
-                    { value: "none", label: t("common.none") },
-                    { value: "browser", label: t("shot.browser") },
-                    { value: "browser-dark", label: t("shot.browserDark") },
-                    { value: "device", label: t("shot.device") },
-                  ]}
-                  onChange={(value) => {
-                    if (value === "device") {
-                      setDeviceOpen(true);
-                      return;
-                    }
+                <h3 className="mb-1.5 text-[11px] font-medium text-muted-foreground">
+                  {t("shot.frame")}
+                </h3>
+                <ToggleGroup
+                  type="single"
+                  value={selectedFrameStyle}
+                  onValueChange={(value) => {
+                    if (!value) return;
+                    const style = value as FrameStyle;
+                    const dark = selectedShot.frame.endsWith("-dark");
                     update((s) => {
                       const shot = s.shots.find((item) => item.id === selectedShot.id);
                       if (!shot) return;
                       shot.device = undefined;
-                      shot.frame = value as FrameKind;
+                      shot.frame = frameKindOf(style, dark);
                     });
                   }}
-                />
+                  className="grid w-full grid-cols-3 gap-1.5"
+                >
+                  {FRAME_STYLES.map((item) => (
+                    <ToggleGroupItem
+                      key={item.id}
+                      value={item.id}
+                      title={t(item.hint)}
+                      className="h-8 rounded-lg border border-border bg-card text-xs font-normal text-muted-foreground shadow-none hover:border-foreground/20 hover:bg-muted/60 data-[state=on]:border-primary data-[state=on]:bg-primary/10 data-[state=on]:font-medium data-[state=on]:text-primary"
+                    >
+                      {t(item.label)}
+                    </ToggleGroupItem>
+                  ))}
+                </ToggleGroup>
+                {selectedFrameStyle !== "none" ? (
+                  <div className="mt-2">
+                    <Segmented
+                      columns={2}
+                      size="sm"
+                      value={selectedShot.frame.endsWith("-dark") ? "dark" : "light"}
+                      options={[
+                        { value: "light", label: t("shot.frameLight") },
+                        { value: "dark", label: t("shot.frameDark") },
+                      ]}
+                      onChange={(tone) => {
+                        update((s) => {
+                          const shot = s.shots.find((item) => item.id === selectedShot.id);
+                          if (!shot) return;
+                          shot.device = undefined;
+                          shot.frame = frameKindOf(selectedFrameStyle, tone === "dark");
+                        });
+                      }}
+                    />
+                  </div>
+                ) : null}
+                {selectedFrameStyle === "chrome" ? (
+                  <div className="mt-2 space-y-2">
+                    <FrameTextInput
+                      label={t("shot.frameTabTitle")}
+                      value={selectedShot.frameTitle ?? ""}
+                      placeholder={selectedShot.name}
+                      onCommit={(value) =>
+                        update((s) => {
+                          const shot = s.shots.find((item) => item.id === selectedShot.id);
+                          if (!shot) return;
+                          shot.frameTitle = value.trim() || undefined;
+                        })
+                      }
+                    />
+                    <FrameTextInput
+                      label={t("shot.frameUrl")}
+                      value={selectedShot.frameUrl ?? ""}
+                      placeholder="carpeshot.app"
+                      onCommit={(value) =>
+                        update((s) => {
+                          const shot = s.shots.find((item) => item.id === selectedShot.id);
+                          if (!shot) return;
+                          shot.frameUrl = value.trim() || undefined;
+                        })
+                      }
+                    />
+                  </div>
+                ) : selectedFrameStyle !== "none" ? (
+                  <div className="mt-2">
+                    <FrameTextInput
+                      label={t("shot.frameWindowTitle")}
+                      value={selectedShot.frameTitle ?? ""}
+                      placeholder={selectedShot.name}
+                      onCommit={(value) =>
+                        update((s) => {
+                          const shot = s.shots.find((item) => item.id === selectedShot.id);
+                          if (!shot) return;
+                          shot.frameTitle = value.trim() || undefined;
+                        })
+                      }
+                    />
+                  </div>
+                ) : null}
                 {selectedDevice ? (
                   <div className="mt-3 space-y-2.5 rounded-lg border border-border p-2.5">
                     <div className="flex items-center justify-between">

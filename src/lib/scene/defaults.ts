@@ -1,4 +1,4 @@
-import type { BackdropSettings, FrameKind, Scene } from "./types";
+import type { BackdropSettings, Scene } from "./types";
 import { addShot } from "./ops";
 
 export const DEFAULT_BACKDROP: BackdropSettings = {
@@ -65,15 +65,6 @@ export const ASPECT_PRESETS: Array<{ id: string; label: string; width: number; h
   { id: "square", label: "1:1", width: 1080, height: 1080 },
   { id: "portrait", label: "4:5", width: 1080, height: 1350 },
   { id: "story", label: "9:16", width: 1080, height: 1920 },
-];
-
-export const FRAME_OPTIONS: Array<{ id: FrameKind; label: string }> = [
-  { id: "none", label: "None" },
-  { id: "browser", label: "Browser" },
-  { id: "browser-dark", label: "Dark browser" },
-  { id: "phone", label: "Phone" },
-  { id: "tablet", label: "Tablet" },
-  { id: "laptop", label: "Laptop" },
 ];
 
 export const DEFAULT_CODE = `import { CarpeShot } from "carpeshot";
