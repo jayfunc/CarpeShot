@@ -64,6 +64,7 @@ import { CODE_THEME_OPTIONS, themeIdOf } from "@/lib/code";
 import { CODE_FONTS, TEXT_FONTS, fontIdOf, fontStack } from "@/lib/fonts";
 import { SHADOW_OVERLAYS, shadowOverlayDataUrl } from "@/lib/backdrop";
 import { MESH_PRESETS, meshCss } from "@/lib/mesh";
+import { projectQuad } from "@/lib/perspective";
 import {
   getCustomGradientsServerSnapshot,
   getCustomGradientsSnapshot,
@@ -312,8 +313,8 @@ function ShadowControls({
         </>
       )}
       {tab === "manual" || shadow.enabled ? (
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-xs text-muted-foreground">{t("shot.light")}</span>
+        <div className="space-y-1.5">
+          <span className="block text-xs text-muted-foreground">{t("shot.light")}</span>
           <ToggleGroup
             type="single"
             value={lightKey}
@@ -327,7 +328,7 @@ function ShadowControls({
                 offsetY: dy * magnitude,
               });
             }}
-            className="grid grid-cols-3 gap-1"
+            className="grid w-full grid-cols-3 gap-1"
           >
             {[
               { dx: -1, dy: -1, glyph: "↖", label: t("shot.dirTopLeft") },
@@ -344,7 +345,7 @@ function ShadowControls({
                 key={direction.label}
                 value={`${direction.dx},${direction.dy}`}
                 aria-label={direction.label}
-                className="h-7 w-7 rounded-md border border-border text-[11px] leading-none text-muted-foreground data-[state=on]:border-primary data-[state=on]:bg-primary/10 data-[state=on]:text-primary"
+                className="h-8 w-full rounded-md border border-border text-[11px] leading-none text-muted-foreground data-[state=on]:border-primary data-[state=on]:bg-primary/10 data-[state=on]:text-primary"
               >
                 {direction.glyph}
               </ToggleGroupItem>
@@ -435,6 +436,41 @@ function Toggle({ checked, onChange, label, animatable = false, discrete = false
   );
 }
 
+const TILT_PRESETS: Array<{ id: string; rx: number; ry: number; label: MessageKey }> = [
+  { id: "top-left", rx: -16, ry: 16, label: "shot.dirTopLeft" },
+  { id: "top", rx: -22, ry: 0, label: "shot.dirTop" },
+  { id: "top-right", rx: -16, ry: -16, label: "shot.dirTopRight" },
+  { id: "left", rx: 0, ry: 22, label: "shot.dirLeft" },
+  { id: "flat", rx: 0, ry: 0, label: "common.none" },
+  { id: "right", rx: 0, ry: -22, label: "shot.dirRight" },
+  { id: "bottom-left", rx: 16, ry: 16, label: "shot.dirBottomLeft" },
+  { id: "bottom", rx: 22, ry: 0, label: "shot.dirBottom" },
+  { id: "bottom-right", rx: 16, ry: -16, label: "shot.dirBottomRight" },
+];
+
+function TiltPresetThumb({ rx, ry }: { rx: number; ry: number }) {
+  const quad = projectQuad(28, 18, 0, rx, ry);
+  const xs = quad.map((point) => point.x);
+  const ys = quad.map((point) => point.y);
+  const dx = 22 - (Math.min(...xs) + Math.max(...xs)) / 2;
+  const dy = 15 - (Math.min(...ys) + Math.max(...ys)) / 2;
+  const points = quad
+    .map((point) => `${(point.x + dx).toFixed(2)},${(point.y + dy).toFixed(2)}`)
+    .join(" ");
+  return (
+    <svg viewBox="0 0 44 30" className="h-7 w-12" aria-hidden="true">
+      <polygon
+        points={points}
+        fill="currentColor"
+        fillOpacity={0.18}
+        stroke="currentColor"
+        strokeWidth={1.2}
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
 function TiltPad({
   rx,
   ry,
@@ -448,11 +484,19 @@ function TiltPad({
 }) {
   const { t } = useI18n();
   const drag = useRef<{ x: number; y: number; rx: number; ry: number } | null>(null);
-  const [active, setActive] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const [tab, setTab] = useState<"preset" | "manual">(() =>
+    TILT_PRESETS.some(
+      (preset) => Math.abs(rx - preset.rx) < 0.05 && Math.abs(ry - preset.ry) < 0.05,
+    )
+      ? "preset"
+      : "manual",
+  );
+  const tilted = Math.abs(rx) > 0.01 || Math.abs(ry) > 0.01;
 
   const start = (event: ReactPointerEvent<HTMLDivElement>) => {
     drag.current = { x: event.clientX, y: event.clientY, rx, ry };
-    setActive(true);
+    setDragging(true);
     event.currentTarget.setPointerCapture(event.pointerId);
   };
   const move = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -465,45 +509,112 @@ function TiltPad({
   const end = () => {
     if (!drag.current) return;
     drag.current = null;
-    setActive(false);
+    setDragging(false);
   };
 
   const knobX = 50 + (ry / 45) * 38;
   const knobY = 50 + (rx / 45) * 38;
 
   return (
-    <div className="flex items-center gap-3">
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <div
-            onPointerDown={start}
-            onPointerMove={move}
-            onPointerUp={end}
-            onPointerCancel={end}
-            onDoubleClick={onReset}
-            aria-label={t("shot.tiltPad")}
-            className="relative h-20 w-24 touch-none select-none rounded-lg border border-border bg-gradient-to-br from-muted to-card"
-            style={{ cursor: active ? "grabbing" : "grab" }}
-          >
-        <div className="pointer-events-none absolute left-1/2 top-0 h-full w-px bg-border" />
-        <div className="pointer-events-none absolute left-0 top-1/2 h-px w-full bg-border" />
-        <div
-          className="pointer-events-none absolute h-5 w-5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-primary bg-primary/20 shadow-sm"
-          style={{ left: `${knobX}%`, top: `${knobY}%` }}
-        />
-          </div>
-        </TooltipTrigger>
-        <TooltipContent>{t("shot.tiltPad")}</TooltipContent>
-      </Tooltip>
-      <div className="text-[11px] leading-relaxed text-muted-foreground">
-        <div>
-          X <span className="tabular-nums">{rx.toFixed(0)}°</span>
-        </div>
-        <div>
-          Y <span className="tabular-nums">{ry.toFixed(0)}°</span>
-        </div>
-        <div className="text-muted-foreground/70">{t("shot.dragBall")}</div>
+    <div className="space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="text-[11px] font-medium text-muted-foreground">{t("shot.tilt")}</h3>
+        <ModeSwitch value={tab} onChange={setTab} />
       </div>
+      {tab === "preset" ? (
+        <div className="grid grid-cols-3 gap-1.5">
+          {TILT_PRESETS.map((preset) => {
+            const activePreset =
+              Math.abs(rx - preset.rx) < 0.05 && Math.abs(ry - preset.ry) < 0.05;
+            return (
+              <Tooltip key={preset.id}>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    aria-label={t(preset.label)}
+                    aria-pressed={activePreset}
+                    onClick={() => onChange(preset.rx, preset.ry)}
+                    className={cn(
+                      "flex items-center justify-center rounded-md border py-1.5 transition-colors",
+                      activePreset
+                        ? "border-primary bg-primary/10 text-primary"
+                        : "border-border bg-card text-muted-foreground hover:border-foreground/20 hover:bg-muted/60",
+                    )}
+                  >
+                    <TiltPresetThumb rx={preset.rx} ry={preset.ry} />
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent>
+                  {t(preset.label)} · X {preset.rx}° / Y {preset.ry}°
+                </TooltipContent>
+              </Tooltip>
+            );
+          })}
+        </div>
+      ) : (
+        <>
+          <div className="flex items-center gap-3">
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <div
+                  onPointerDown={start}
+                  onPointerMove={move}
+                  onPointerUp={end}
+                  onPointerCancel={end}
+                  onDoubleClick={onReset}
+                  aria-label={t("shot.tiltPad")}
+                  className="relative h-20 w-24 touch-none select-none rounded-lg border border-border bg-gradient-to-br from-muted to-card"
+                  style={{ cursor: dragging ? "grabbing" : "grab" }}
+                >
+                  <div className="pointer-events-none absolute left-1/2 top-0 h-full w-px bg-border" />
+                  <div className="pointer-events-none absolute left-0 top-1/2 h-px w-full bg-border" />
+                  <div
+                    className="pointer-events-none absolute h-5 w-5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-primary bg-primary/20 shadow-sm"
+                    style={{ left: `${knobX}%`, top: `${knobY}%` }}
+                  />
+                </div>
+              </TooltipTrigger>
+              <TooltipContent>{t("shot.tiltPad")}</TooltipContent>
+            </Tooltip>
+            <div className="text-[11px] leading-relaxed text-muted-foreground">
+              <div>
+                X <span className="tabular-nums">{rx.toFixed(0)}°</span>
+              </div>
+              <div>
+                Y <span className="tabular-nums">{ry.toFixed(0)}°</span>
+              </div>
+              <div className="text-muted-foreground/70">{t("shot.dragBall")}</div>
+            </div>
+          </div>
+          <SliderRow
+            label={t("shot.tiltX")}
+            animatable
+            value={rx}
+            min={-45}
+            max={45}
+            suffix="°"
+            onChange={(value) => onChange(value, ry)}
+          />
+          <SliderRow
+            label={t("shot.tiltY")}
+            animatable
+            value={ry}
+            min={-45}
+            max={45}
+            suffix="°"
+            onChange={(value) => onChange(rx, value)}
+          />
+          {tilted ? (
+            <button
+              type="button"
+              className="text-[11px] font-medium text-primary hover:text-primary"
+              onClick={onReset}
+            >
+              {t("shot.resetTilt")}
+            </button>
+          ) : null}
+        </>
+      )}
     </div>
   );
 }
@@ -1742,74 +1853,24 @@ export function RightPanel() {
                     onChange={(value) => patchShot(selectedShot.id, { opacity: value / 100 }, false)}
                   />
                   {!selectedShot.device ? (
-                    <>
-                      <TiltPad
-                        rx={selectedShot.tilt?.rx ?? 0}
-                        ry={selectedShot.tilt?.ry ?? 0}
-                        onChange={(rx, ry) =>
-                          patchShot(
-                            selectedShot.id,
-                            {
-                              tilt:
-                                Math.abs(rx) < 0.01 && Math.abs(ry) < 0.01
-                                  ? undefined
-                                  : { rx, ry },
-                            },
-                            false,
-                          )
-                        }
-                        onReset={() => patchShot(selectedShot.id, { tilt: undefined })}
-                      />
-                      <SliderRow
-                        label={t("shot.tiltX")}
-                    animatable
-                        value={selectedShot.tilt?.rx ?? 0}
-                        min={-45}
-                        max={45}
-                        suffix="°"
-                        onChange={(value) =>
-                          patchShot(
-                            selectedShot.id,
-                            {
-                              tilt: {
-                                rx: value,
-                                ry: selectedShot.tilt?.ry ?? 0,
-                              },
-                            },
-                            false,
-                          )
-                        }
-                      />
-                      <SliderRow
-                        label={t("shot.tiltY")}
-                    animatable
-                        value={selectedShot.tilt?.ry ?? 0}
-                        min={-45}
-                        max={45}
-                        suffix="°"
-                        onChange={(value) =>
-                          patchShot(
-                            selectedShot.id,
-                            {
-                              tilt: {
-                                rx: selectedShot.tilt?.rx ?? 0,
-                                ry: value,
-                              },
-                            },
-                            false,
-                          )
-                        }
-                      />
-                      {selectedShot.tilt ? (
-                        <button
-                          type="button"
-                          className="text-[11px] font-medium text-primary hover:text-primary"
-                          onClick={() => patchShot(selectedShot.id, { tilt: undefined })}
-                        >
-                          {t("shot.resetTilt")}
-                        </button>
-                      ) : null}
-                    </>
+                    <TiltPad
+                      key={`tilt:${selectedShot.id}`}
+                      rx={selectedShot.tilt?.rx ?? 0}
+                      ry={selectedShot.tilt?.ry ?? 0}
+                      onChange={(rx, ry) =>
+                        patchShot(
+                          selectedShot.id,
+                          {
+                            tilt:
+                              Math.abs(rx) < 0.01 && Math.abs(ry) < 0.01
+                                ? undefined
+                                : { rx, ry },
+                          },
+                          false,
+                        )
+                      }
+                      onReset={() => patchShot(selectedShot.id, { tilt: undefined })}
+                    />
                   ) : (
                     <p className="text-[11px] leading-relaxed text-muted-foreground/70">
                       {t("shot.tiltNote")}
@@ -1992,57 +2053,26 @@ export function RightPanel() {
                         className="h-7 w-16"
                       />
                     </label>
-                    <div className="space-y-2">
-                      <TiltPad
-                        rx={selectedAnnotation.tilt?.rx ?? 0}
-                        ry={selectedAnnotation.tilt?.ry ?? 0}
-                        onChange={(rx, ry) =>
-                          patchAnnotation(
-                            selectedAnnotation.id,
-                            {
-                              tilt:
-                                Math.abs(rx) < 0.01 && Math.abs(ry) < 0.01
-                                  ? undefined
-                                  : { rx, ry },
-                            },
-                            false,
-                          )
-                        }
-                        onReset={() =>
-                          patchAnnotation(selectedAnnotation.id, { tilt: undefined }, false)
-                        }
-                      />
-                      <SliderRow
-                        label={t("shot.tiltX")}
-                        animatable
-                        value={selectedAnnotation.tilt?.rx ?? 0}
-                        min={-45}
-                        max={45}
-                        suffix="°"
-                        onChange={(value) =>
-                          patchAnnotation(
-                            selectedAnnotation.id,
-                            { tilt: { rx: value, ry: selectedAnnotation.tilt?.ry ?? 0 } },
-                            false,
-                          )
-                        }
-                      />
-                      <SliderRow
-                        label={t("shot.tiltY")}
-                        animatable
-                        value={selectedAnnotation.tilt?.ry ?? 0}
-                        min={-45}
-                        max={45}
-                        suffix="°"
-                        onChange={(value) =>
-                          patchAnnotation(
-                            selectedAnnotation.id,
-                            { tilt: { rx: selectedAnnotation.tilt?.rx ?? 0, ry: value } },
-                            false,
-                          )
-                        }
-                      />
-                    </div>
+                    <TiltPad
+                      key={selectedAnnotation.id}
+                      rx={selectedAnnotation.tilt?.rx ?? 0}
+                      ry={selectedAnnotation.tilt?.ry ?? 0}
+                      onChange={(rx, ry) =>
+                        patchAnnotation(
+                          selectedAnnotation.id,
+                          {
+                            tilt:
+                              Math.abs(rx) < 0.01 && Math.abs(ry) < 0.01
+                                ? undefined
+                                : { rx, ry },
+                          },
+                          false,
+                        )
+                      }
+                      onReset={() =>
+                        patchAnnotation(selectedAnnotation.id, { tilt: undefined }, false)
+                      }
+                    />
                   </div>
                 ) : null}
 
