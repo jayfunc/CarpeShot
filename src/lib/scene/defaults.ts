@@ -84,7 +84,7 @@ export function baseScene(): Scene {
     version: 1,
     artboard: {
       width: 1600,
-      height: 1000,
+      height: 900,
       radius: 0,
       background: { type: "gradient", from: "#161b1a", to: "#33514a", angle: 135 },
       noise: 0.04,
