@@ -82,6 +82,18 @@ interface DraftShape {
 
 const TEXT_FONT = "Inter, 'Segoe UI', system-ui, sans-serif";
 const DEFAULT_ANNOTATION_COLOR = "#ffffff";
+const CORNER_ANCHORS = ["top-left", "top-right", "bottom-left", "bottom-right"];
+const WIDTH_ANCHORS = [...CORNER_ANCHORS, "middle-left", "middle-right"];
+const ALL_ANCHORS = [
+  "top-left",
+  "top-center",
+  "top-right",
+  "middle-right",
+  "bottom-right",
+  "bottom-center",
+  "bottom-left",
+  "middle-left",
+];
 
 function normalized(draft: DraftShape) {  const x = Math.min(draft.x0, draft.x1);
   const y = Math.min(draft.y0, draft.y1);
@@ -221,28 +233,54 @@ export const CanvasStage = forwardRef<
         selectedKind === "shot" && selectedId
           ? scene.shots.find((shot) => shot.id === selectedId)
           : undefined;
-      if (selectedKind === "shot" && selectedId && !(selectedShot && hasTilt(selectedShot))) {
-        const node = stage.findOne("#" + selectedId);
-        tr.nodes(node ? [node] : []);
+      const selectedAnn =
+        selectedKind === "annotation" && selectedId
+          ? renderScene.annotations.find(
+              (item) => item.id === selectedId && item.visible !== false,
+            )
+          : undefined;
+      const shotReady = Boolean(selectedId && selectedShot && !hasTilt(selectedShot));
+      const annReady = Boolean(
+        selectedId && selectedAnn && !hasTilt(selectedAnn) && editingId !== selectedAnn.id,
+      );
+      const node = shotReady || annReady ? stage.findOne("#" + selectedId) : null;
+
+      if (node && shotReady) {
+        tr.nodes([node]);
         tr.resizeEnabled(true);
         tr.rotateEnabled(true);
         tr.rotationSnaps([0, 90, 180, 270]);
         tr.keepRatio(true);
-        tr.enabledAnchors(["top-left", "top-right", "bottom-left", "bottom-right"]);
-        tr.borderStroke(accent);
-        tr.borderStrokeWidth(2);
-        tr.borderDash([8, 5]);
-        tr.padding(2);
-        tr.anchorStroke(accent);
-        tr.anchorStrokeWidth(2);
-        tr.anchorFill("#ffffff");
-        tr.anchorSize(9);
-        tr.anchorCornerRadius(2);
+        tr.enabledAnchors(CORNER_ANCHORS);
+      } else if (node && annReady && selectedAnn) {
+        const freeform =
+          selectedAnn.type === "rect" ||
+          selectedAnn.type === "ellipse" ||
+          selectedAnn.type === "redaction";
+        const widthOnly =
+          selectedAnn.type === "text" ||
+          selectedAnn.type === "code" ||
+          selectedAnn.type === "social";
+        tr.nodes([node]);
+        tr.resizeEnabled(true);
+        tr.rotateEnabled(true);
+        tr.rotationSnaps([0, 90, 180, 270]);
+        tr.keepRatio(!freeform);
+        tr.enabledAnchors(freeform ? ALL_ANCHORS : widthOnly ? WIDTH_ANCHORS : CORNER_ANCHORS);
       } else {
         tr.nodes([]);
       }
+      tr.borderStroke(accent);
+      tr.borderStrokeWidth(2);
+      tr.borderDash([8, 5]);
+      tr.padding(2);
+      tr.anchorStroke(accent);
+      tr.anchorStrokeWidth(2);
+      tr.anchorFill("#ffffff");
+      tr.anchorSize(9);
+      tr.anchorCornerRadius(2);
       layerRef.current?.batchDraw();
-    }, [selectedId, selectedKind, scene.shots, accent]);
+    }, [selectedId, selectedKind, scene.shots, renderScene.annotations, editingId, accent]);
 
     const hasVideo = scene.shots.some((shot) => Boolean(shot.video));
     useEffect(() => {
@@ -986,7 +1024,9 @@ export const CanvasStage = forwardRef<
           })()
         : null;
     const selectedBounds =
-      selectedAnnotation && !annotationTiltOutline ? annotationBounds(selectedAnnotation) : null;
+      selectedAnnotation && !annotationTiltOutline && editingId === selectedAnnotation.id
+        ? annotationBounds(selectedAnnotation)
+        : null;
     const tiltShot =
       selectedKind === "shot" && selectedId
         ? renderScene.shots.find(
@@ -1376,6 +1416,10 @@ export const CanvasStage = forwardRef<
                     lineHeight: 1.25,
                     background: "rgba(255,255,255,0.96)",
                     color: readableTextColor(editingAnnotation.color),
+                    transform: editingAnnotation.rotation
+                      ? `rotate(${editingAnnotation.rotation}deg)`
+                      : undefined,
+                    transformOrigin: "0 0",
                   }
                 : (() => {
                     const layout = codeLayout(editingAnnotation);
@@ -1401,6 +1445,11 @@ export const CanvasStage = forwardRef<
                       lineHeight: 1.6,
                       background: theme.bg,
                       color: theme.text,
+                      // Rotate around the card's top-left corner, not the textarea.
+                      transform: editingAnnotation.rotation
+                        ? `rotate(${editingAnnotation.rotation}deg)`
+                        : undefined,
+                      transformOrigin: `${-(layout.padding + layout.gutter + layout.marker) * view.zoom}px ${-layout.codeTop * view.zoom}px`,
                     };
                   })()
             }

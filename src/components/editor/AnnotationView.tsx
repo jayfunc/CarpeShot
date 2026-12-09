@@ -13,55 +13,11 @@ import type {
   Shot,
   TextNode,
 } from "@/lib/scene/types";
-import { useEditor } from "@/lib/store";
 import { useImage } from "@/lib/useImage";
 import { projectQuad, renderTiltedCard } from "@/lib/perspective";
 import { CodeBlock } from "./CodeBlock";
 import { SocialCard } from "./SocialCard";
-
-function useAnnotationHandlers(id: string, interactive: boolean, editable: boolean) {
-  const select = useEditor((s) => s.select);
-  const setEditing = useEditor((s) => s.setEditing);
-  const update = useEditor((s) => s.update);
-  const beginGesture = useEditor((s) => s.beginGesture);
-  const endGesture = useEditor((s) => s.endGesture);
-
-  return {
-    draggable: interactive,
-    onMouseDown: (e: Konva.KonvaEventObject<MouseEvent>) => {
-      if (!interactive) return;
-      if (e.evt instanceof MouseEvent && e.evt.button !== 0) return;
-      e.cancelBubble = true;
-      select(id, "annotation");
-    },
-    onDblClick: (e: Konva.KonvaEventObject<MouseEvent>) => {
-      if (!interactive || !editable) return;
-      e.cancelBubble = true;
-      select(id, "annotation");
-      setEditing(id);
-    },
-    onDragStart: () => {
-      if (!interactive) return;
-      beginGesture();
-    },
-    onDragEnd: (e: Konva.KonvaEventObject<DragEvent>) => {
-      if (!interactive) return;
-      const x = Math.round(e.target.x());
-      const y = Math.round(e.target.y());
-      update(
-        (s) => {
-          const node = s.annotations.find((item) => item.id === id);
-          if (node) {
-            node.x = x;
-            node.y = y;
-          }
-        },
-        { history: false },
-      );
-      endGesture();
-    },
-  };
-}
+import { useAnnotationHandlers } from "./annotationHandlers";
 
 function wrapText(
   ctx: CanvasRenderingContext2D,

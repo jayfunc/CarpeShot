@@ -1,12 +1,10 @@
 "use client";
 
-import Konva from "konva";
-import { useRef } from "react";
 import { Circle, Group, Image as KImage, Line, Rect, Text } from "react-konva";
 import type { SocialNode } from "@/lib/scene/types";
 import { SOCIAL_FONT, socialLayout } from "@/lib/social";
-import { useEditor } from "@/lib/store";
 import { useImage } from "@/lib/useImage";
+import { useAnnotationHandlers } from "./annotationHandlers";
 
 const LIGHT = {
   bg: "#ffffff",
@@ -28,11 +26,7 @@ export function SocialCard({ node, interactive }: { node: SocialNode; interactiv
   const theme = node.theme === "dark" ? DARK : LIGHT;
   const avatarImage = useImage(node.avatar);
   const mediaImage = useImage(node.image);
-  const groupRef = useRef<Konva.Group>(null);
-  const select = useEditor((s) => s.select);
-  const update = useEditor((s) => s.update);
-  const beginGesture = useEditor((s) => s.beginGesture);
-  const endGesture = useEditor((s) => s.endGesture);
+  const handlers = useAnnotationHandlers(node.id, interactive, false);
 
   const pad = layout.padding;
   const avatarSize = Math.round(layout.header * 0.92);
@@ -61,36 +55,11 @@ export function SocialCard({ node, interactive }: { node: SocialNode; interactiv
 
   return (
     <Group
-      ref={groupRef}
       id={node.id}
       x={node.x}
       y={node.y}
       rotation={node.rotation ?? 0}
-      draggable={interactive}
-      onMouseDown={(event) => {
-        if (!interactive) return;
-        event.cancelBubble = true;
-        select(node.id, "annotation");
-      }}
-      onDragStart={() => {
-        if (interactive) beginGesture();
-      }}
-      onDragEnd={(event) => {
-        if (!interactive) return;
-        const x = Math.round(event.target.x());
-        const y = Math.round(event.target.y());
-        update(
-          (s) => {
-            const target = s.annotations.find((item) => item.id === node.id);
-            if (target) {
-              target.x = x;
-              target.y = y;
-            }
-          },
-          { history: false },
-        );
-        endGesture();
-      }}
+      {...handlers}
     >
       <Rect
         width={node.width}
